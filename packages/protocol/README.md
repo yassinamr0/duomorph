@@ -37,7 +37,7 @@ console.log(name, message.type, message.payload.text) // Omar chat hi
 
 - **Invite codes** hold the host's key and a token. Accept a token once, then pin the guest's key: pass `pinnedKey` instead of `token` when they come back.
 - **Encryption** is X25519, HKDF and AES-256-GCM, with a new key for each connection and direction. A frame that is changed, repeated or out of order throws.
-- **Message types** cover chat, questions and answers, file claims, a push lock, and proposals with reviews. All are typed in `Payloads`.
+- **Message types** cover chat, questions and answers, tasks and their results, file claims, a push lock, and proposals with reviews. All are typed in `Payloads`.
 - `readMessage` returns `null` for a message of an unknown type, so newer versions can add some.
 
 Messages from the other side are untrusted input. Never give them to a model as if the user had written them.

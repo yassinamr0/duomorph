@@ -12,6 +12,9 @@ export type Payloads = {
   chat: { author: 'human' | 'claude'; text: string }
   ask: { text: string }
   answer: { askId: string; text: string }
+  /** Work one person gives the other's agent. The receiving side decides whether it runs. */
+  task: { text: string }
+  'task.result': { taskId: string; text: string }
   'claim.request': { paths: string[] }
   'claim.result': { requestId: string; ok: boolean; reason: string }
   'claim.release': { paths: string[] }
@@ -59,6 +62,8 @@ const CHECKS: { [K in MessageType]: Check } = {
   chat: object({ author: oneOf('human', 'claude'), text: text(MAX_TEXT, 1) }),
   ask: object({ text: text(MAX_TEXT, 1) }),
   answer: object({ askId: id, text: text(MAX_TEXT) }),
+  task: object({ text: text(MAX_TEXT, 1) }),
+  'task.result': object({ taskId: id, text: text(MAX_TEXT) }),
   'claim.request': object({ paths }),
   'claim.result': result,
   'claim.release': object({ paths }),

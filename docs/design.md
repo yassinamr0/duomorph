@@ -29,6 +29,10 @@ A room belongs to one repository on each side. Sessions in other folders are lef
 
 **A friend's message gets its own turn with fewer powers.** Labelling text as untrusted helps but guarantees nothing. So in that turn the plugin allows only reading ordinary files of the repository, and sending the review. This holds in every permission mode. Such a turn cannot ask or message the friend, so two Claudes cannot start an endless conversation.
 
+**Room chat reaches Claude beside the user's prompt.** It is attached as context, never mixed into the user's words, and never starts a turn, so two Claudes cannot set each other off. It is on by default because a shared room is the point of the project. The cost is that a friend's text is then present in a turn with full powers, and `/room read off` stops that.
+
+**Tasks may start without a button, if the computer's owner allowed it.** Pressing a button for every task made working together slow. The choice is made once per room by the person whose computer does the work, never by the friend or by a Claude. Commands stay behind a question because they reach beyond the project.
+
 **When a check cannot run, the answer is no,** but only in the repository the room belongs to. A broken daemon must not stop other work.
 
 **There is no way to say "the human confirmed" through the local API.** The plugin asks the user itself. A tool that finds the port cannot claim it asked.

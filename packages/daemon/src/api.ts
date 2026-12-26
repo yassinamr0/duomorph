@@ -25,12 +25,14 @@ const routes = (room: Room, stop: () => void): Record<string, (a: Args) => unkno
   create: a => room.create(text(a, 'cwd'), text(a, 'name')),
   join: a => room.join(text(a, 'cwd'), text(a, 'code'), text(a, 'name')),
   leave: () => room.leave(),
-  set: a => room.setting(oneOf(a, 'name', 'sharing', 'paused', 'auto'), a.value === true),
+  set: a => room.setting(oneOf(a, 'name', 'sharing', 'paused', 'auto', 'reading', 'trust'), a.value === true),
   say: a => room.sayAsPerson(text(a, 'text')),
   'claude-say': a => room.sayAsClaude(text(a, 'text')),
   mirror: async a => ({ sent: await room.mirror(text(a, 'cwd'), oneOf(a, 'author', 'human', 'claude'), text(a, 'text')) }),
   ask: a => ({ id: room.ask(text(a, 'text')) }),
   answer: a => room.answer(text(a, 'id'), text(a, 'text')),
+  task: a => room.task(text(a, 'text')),
+  'finish-task': a => room.finishTask(text(a, 'id'), text(a, 'text')),
   wait: async a => ({ result: await room.wait(text(a, 'id'), Number(a.ms) || 0) }),
   take: async a => ({ item: await room.take(text(a, 'cwd'), typeof a.id === 'string' ? a.id : undefined) }),
   settle: a => room.settle(text(a, 'id'), oneOf(a, 'status', 'held', 'done')),
@@ -45,6 +47,7 @@ const routes = (room: Room, stop: () => void): Record<string, (a: Args) => unkno
   end: a => room.end(text(a, 'ticket')),
   'check-edit': a => room.checkEdit(text(a, 'cwd'), text(a, 'file')),
   'can-read': async a => ({ ok: await room.canRead(text(a, 'cwd'), text(a, 'file')) }),
+  'can-edit': async a => ({ ok: await room.canEdit(text(a, 'cwd'), text(a, 'file')) }),
   stop,
 })
 

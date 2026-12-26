@@ -57,12 +57,14 @@ var routes = (room, stop) => ({
   create: (a) => room.create(text(a, "cwd"), text(a, "name")),
   join: (a) => room.join(text(a, "cwd"), text(a, "code"), text(a, "name")),
   leave: () => room.leave(),
-  set: (a) => room.setting(oneOf(a, "name", "sharing", "paused", "auto"), a.value === true),
+  set: (a) => room.setting(oneOf(a, "name", "sharing", "paused", "auto", "reading", "trust"), a.value === true),
   say: (a) => room.sayAsPerson(text(a, "text")),
   "claude-say": (a) => room.sayAsClaude(text(a, "text")),
   mirror: async (a) => ({ sent: await room.mirror(text(a, "cwd"), oneOf(a, "author", "human", "claude"), text(a, "text")) }),
   ask: (a) => ({ id: room.ask(text(a, "text")) }),
   answer: (a) => room.answer(text(a, "id"), text(a, "text")),
+  task: (a) => room.task(text(a, "text")),
+  "finish-task": (a) => room.finishTask(text(a, "id"), text(a, "text")),
   wait: async (a) => ({ result: await room.wait(text(a, "id"), Number(a.ms) || 0) }),
   take: async (a) => ({ item: await room.take(text(a, "cwd"), typeof a.id === "string" ? a.id : void 0) }),
   settle: (a) => room.settle(text(a, "id"), oneOf(a, "status", "held", "done")),
@@ -78,6 +80,7 @@ var routes = (room, stop) => ({
   end: (a) => room.end(text(a, "ticket")),
   "check-edit": (a) => room.checkEdit(text(a, "cwd"), text(a, "file")),
   "can-read": async (a) => ({ ok: await room.canRead(text(a, "cwd"), text(a, "file")) }),
+  "can-edit": async (a) => ({ ok: await room.canEdit(text(a, "cwd"), text(a, "file")) }),
   stop
 });
 async function serveApi(room, dir, onStop) {
@@ -273,6 +276,8 @@ var CHECKS = {
   chat: object({ author: oneOf2("human", "claude"), text: text2(MAX_TEXT, 1) }),
   ask: object({ text: text2(MAX_TEXT, 1) }),
   answer: object({ askId: id, text: text2(MAX_TEXT) }),
+  task: object({ text: text2(MAX_TEXT, 1) }),
+  "task.result": object({ taskId: id, text: text2(MAX_TEXT) }),
   "claim.request": object({ paths }),
   "claim.result": result,
   "claim.release": object({ paths }),
@@ -761,6 +766,7 @@ var overlaps = (a, b) => {
   const [x, y] = [key(a), key(b)];
   return x === "." || y === "." || x === y || x.startsWith(y + "/") || y.startsWith(x + "/");
 };
+var RUNS_ITSELF = /(^|\/)(\.claude|\.mcp\.json|\.vscode|\.idea|\.husky|\.githooks|\.devcontainer|\.envrc|claude(\.local)?\.md|agents\.md)(\/|$)/i;
 var SENSITIVE = /(^|\/)(\.env[^/]*|\.git|\.ssh|\.aws|\.npmrc|\.netrc|\.pypirc|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential|password|token)[^/]*)(\/|$)/i;
 var Room = class {
   dir;
@@ -776,6 +782,7 @@ var Room = class {
   sent = [];
   asked = /* @__PURE__ */ new Map();
   proposals = /* @__PURE__ */ new Map();
+  tasks = /* @__PURE__ */ new Set();
   inbox = /* @__PURE__ */ new Map();
   tickets = /* @__PURE__ */ new Map();
   replies = /* @__PURE__ */ new Map();
@@ -901,7 +908,7 @@ var Room = class {
     this.lock = null;
     this.chat = [];
     this.sent = [];
-    for (const map of [this.asked, this.proposals, this.inbox, this.tickets])
+    for (const map of [this.asked, this.proposals, this.inbox, this.tickets, this.tasks])
       map.clear();
     rmSync2(this.roomFile, { force: true });
     this.changed();
@@ -1073,6 +1080,13 @@ var Room = class {
         asked.answer = message.payload.text;
         return this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: "claude", text: message.payload.text });
       }
+      case "task":
+        this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: "human", text: `Task: ${message.payload.text}` });
+        return this.arrive({ id: message.id, at: Date.now(), status: "waiting", kind: "task", text: message.payload.text });
+      case "task.result":
+        if (!this.tasks.delete(message.payload.taskId))
+          return;
+        return this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: "claude", text: `Task finished: ${message.payload.text}` });
       case "propose": {
         const p = message.payload;
         const diff = Buffer.from(p.diff, "base64");
@@ -1229,6 +1243,24 @@ var Room = class {
     this.keep("chat", { id: randomUUID2(), at: Date.now(), who: "me", author: "claude", text: cut });
     this.logSent("your Claude's answer", cut);
   }
+  /** Typed by the person with /room task. */
+  task(text3) {
+    const id2 = this.send("task", { text: text3 });
+    this.tasks.add(id2);
+    this.keep("chat", { id: id2, at: Date.now(), who: "me", author: "human", text: `Task for ${this.open.peer.name}'s Claude: ${text3}` });
+    this.logSent("your task", text3);
+  }
+  finishTask(id2, text3) {
+    const item = this.inbox.get(id2);
+    if (item?.kind !== "task" || item.status === "done")
+      throw new Error("That task is no longer open.");
+    this.notPaused();
+    const cut = text3.slice(0, MAX_TEXT);
+    this.send("task.result", { taskId: id2, text: cut });
+    item.status = "done";
+    this.keep("chat", { id: randomUUID2(), at: Date.now(), who: "me", author: "claude", text: `Task finished: ${cut}` });
+    this.logSent("your Claude's task summary", cut);
+  }
   /** Waits for an answer or a verdict, for up to `ms`. */
   async wait(id2, ms) {
     const until = Date.now() + Math.min(ms, 25e3);
@@ -1255,9 +1287,10 @@ var Room = class {
   }
   /** Hands one item to one session. Without an id it is the automatic pick-up, which the person must have turned on. */
   async take(cwd, id2) {
-    if (!await this.isInRoom(cwd) || !id2 && !this.open.auto)
+    if (!await this.isInRoom(cwd) || !id2 && this.open.paused)
       return null;
-    const item = id2 ? this.inbox.get(id2) : [...this.inbox.values()].find((i) => i.status === "waiting");
+    const isAllowed = (i) => i.kind === "task" ? this.open.trust === true : this.open.auto;
+    const item = id2 ? this.inbox.get(id2) : [...this.inbox.values()].find((i) => i.status === "waiting" && isAllowed(i));
     if (!item || item.status !== "waiting" && item.status !== "held")
       return null;
     item.status = "taken";
@@ -1266,7 +1299,7 @@ var Room = class {
       id: item.id,
       kind: item.kind,
       from: this.open.peer.name,
-      text: item.kind === "ask" ? item.text : Buffer.from(item.proposal.diff, "base64").toString(),
+      text: item.kind !== "review" ? item.text : Buffer.from(item.proposal.diff, "base64").toString(),
       message: item.kind === "review" ? item.proposal.message : "",
       change: item.kind === "review" ? item.proposal.kind : ""
     };
@@ -1487,6 +1520,13 @@ ${diffText}`);
     const p = repoPath(repo.top, cwd, file);
     return p !== null && !SENSITIVE.test(p) && !await isIgnored(repo.top, p);
   }
+  /** May a task from the friend change this? As `canRead`, and nothing that would run by itself. */
+  async canEdit(cwd, file) {
+    if (!await this.canRead(cwd, file))
+      return false;
+    const repo = await findRepo(cwd);
+    return !RUNS_ITSELF.test(repoPath(repo.top, cwd, file) ?? ".claude");
+  }
   /** With the `rev` of an earlier view, answers just the number while nothing has changed. */
   async view(cwd, seen = -1) {
     const f = this.file;
@@ -1507,12 +1547,14 @@ ${diffText}`);
         sharing: f.sharing,
         paused: f.paused,
         auto: f.auto,
+        reading: f.reading !== false,
+        trust: f.trust === true,
         claims: this.claims.map((c) => ({ path: c.path, mine: c.owner === this.me, minutesLeft: Math.ceil((c.expiresAt - now) / 6e4) })),
         pushing: this.lock && this.lock.expiresAt > now ? this.label(this.lock.owner) : null,
         waiting: [...this.inbox.values()].filter((i) => i.status === "waiting" || i.status === "held").map((i) => ({
           id: i.id,
           kind: i.kind,
-          text: i.kind === "ask" ? i.text : `${i.proposal.kind}: ${i.proposal.message}`
+          text: i.kind !== "review" ? i.text : `${i.proposal.kind}: ${i.proposal.message}`
         })),
         // Long entries are cut for the pane only. The files in logFolder hold every word that was sent.
         chat: this.chat.slice(-60).map((c) => ({ ...c, text: c.text.slice(0, 4e3) })),

@@ -44,13 +44,30 @@ If joining fails, run `npx @yassinamr0/duomorph doctor` on both computers. On Wi
 | --- | --- |
 | `/room` | Open the pane and show who is here |
 | `/room say <message>` | Write in the room |
+| `/room task <what to do>` | Give your friend's Claude work |
+| `/room trust on` / `off` | Let your friend's tasks start on your Claude without a button press. You are asked once when you open or join a room |
 | `/room share on` / `off` | Copy your prompts and Claude's replies into the room. **Starts off** |
 | `/room private` | Keep only your next prompt and its reply out |
 | `/room pause` / `resume` | Stop or restart everything your side's Claude sends |
+| `/room read on` / `off` | Let your Claude see what your friend's side writes in the room. **Starts on** |
 | `/room auto on` / `off` | Let Claude answer your friend's questions and reviews by itself. **Starts off** |
 | `/room leave` | Leave. Commits are no longer checked |
 
 Claude gets five tools: `room_send`, `ask_peer`, `claim_files`, `propose_commit` and `review_commit`. You can just say "ask Omar's Claude how login works".
+
+Your Claude sees new messages from your friend's side together with your next prompt. They are marked as coming from your friend, not from you. Each prompt carries at most the 20 newest, and they use a little of your plan. Messages from before the session started are left out.
+
+## Giving each other's Claude work
+
+`/room task add a logout button to the header` sends work to your friend's Claude, which does it in **their** copy on **their** computer. You get a short summary when it is done.
+
+The person whose computer it is decides how a task starts. When you open or join a room you are asked once whether your friend may give your Claude work directly. If you say no, each task waits for you to press a button. Either way, during a task Claude:
+
+- can read and edit ordinary files of the shared repository, and nothing else. Ignored files, `.env` files, keys, and files that tools run by themselves, such as `.claude/` and git hooks, are off limits;
+- shows you each command and runs it only if you allow it, even if you normally let Claude skip permission prompts;
+- cannot use the web, subagents or other tools.
+
+Claude Code's own permission prompts still apply, so in its default mode it also asks before edits. Press Esc to stop a task. **Allow direct work only for someone you would let use your keyboard:** code they have written into your project runs when you next run the project.
 
 ## How a commit works
 

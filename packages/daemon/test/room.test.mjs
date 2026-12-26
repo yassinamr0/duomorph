@@ -92,6 +92,9 @@ test('labelled messages go both ways, and mirroring is off until it is turned on
   assert.deepEqual([heard.who, heard.author], ['peer', 'claude'])
 
   assert.equal(await host.mirror(a, 'human', 'a private prompt'), false)
+  assert.equal((await host.view(a)).room.reading, true)
+  host.setting('reading', false)
+  assert.equal((await host.view(a)).room.reading, false)
   host.setting('sharing', true)
   assert.equal(await host.mirror(a, 'human', 'a shared prompt'), true)
   assert.equal(await host.mirror(b.replace('omar', ''), 'human', 'from another folder'), false)
@@ -298,5 +301,27 @@ test('a claim and the gate hold when the clone is opened through a link', async 
   assert.equal((await host.checkEdit(root, path.join(link, 'app.js'))).ok, false)
   stage(link, 'new.js', 'x\n')
   await refused(host, link, COMMIT, /has not approved/)
+})
+test('a task starts directly only where that was allowed, and its result comes back once', async t => {
+  const { a, b, host, guest } = await pair(t)
+  host.task('add a logout button')
+  await until('it arrives', async () => (await waiting(guest, b)).length === 1)
+  guest.setting('auto', true)
+  assert.equal(await guest.take(b), null, 'answering questions by itself does not cover tasks')
+  guest.setting('trust', true)
+  assert.equal((await host.view(a)).room.trust, false, 'each side decides for itself')
+  guest.setting('paused', true)
+  assert.equal(await guest.take(b), null)
+  guest.setting('paused', false)
+  const item = await guest.take(b)
+  assert.deepEqual([item.kind, item.text], ['task', 'add a logout button'])
+  guest.finishTask(item.id, 'Added it')
+  assert.throws(() => guest.finishTask(item.id, 'again'), /no longer open/)
+  await until('the result arrives', async () => (await host.view(a)).room.chat.some(c => c.who === 'peer' && c.text === 'Task finished: Added it'))
+
+  for (const [file, ok] of [['app.js', true], ['src/new.js', true], ['.claude/settings.json', false], ['.mcp.json', false], ['CLAUDE.md', false], ['sub/.vscode/tasks.json', false],
+    ['.husky/pre-commit', false], ['.git/hooks/pre-commit', false], ['.env', false], ['private.txt', false], ['../yassin/app.js', false]]) {
+    assert.equal(await guest.canEdit(b, file), ok, file)
+  }
 })
 })

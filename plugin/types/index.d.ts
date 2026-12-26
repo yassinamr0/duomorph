@@ -9,9 +9,11 @@ export type RoomView = {
   sharing: boolean
   paused: boolean
   auto: boolean
+  reading: boolean
+  trust: boolean
   claims: { path: string; mine: boolean; minutesLeft: number }[]
   pushing: string | null
-  waiting: { id: string; kind: 'ask' | 'review'; text: string }[]
+  waiting: { id: string; kind: 'ask' | 'review' | 'task'; text: string }[]
   chat: RoomChat[]
   sent: { at: number; kind: string; text: string; length: number }[]
   logFolder: string

@@ -32,8 +32,12 @@ type RoomFile = {
   peer: { key: string; name: string } | null
   invite: { token: string; expiresAt: number } | null
   sharing: boolean
+  /** Whether this side's Claude sees the friend's chat. On unless turned off, so rooms from before it existed have it too. */
+  reading?: boolean
   paused: boolean
   auto: boolean
+  /** Whether the friend's tasks start without a button press. Only the person on this computer turns it on. */
+  trust?: boolean
   claims: Lease[]
   /** Commits made here under an approval. A push may carry only these. */
   approvedCommits: string[]
@@ -48,7 +52,7 @@ type Proposal = Payloads['propose'] & {
 }
 /** `held` waits for the person: it was tried once, so it is never picked up on its own again. */
 type InboxItem = { id: string; at: number; status: 'waiting' | 'held' | 'taken' | 'done' } & (
-  | { kind: 'ask'; text: string }
+  | { kind: 'ask' | 'task'; text: string }
   | { kind: 'review'; proposal: Payloads['propose'] })
 type Ticket = { cwd: string; command: string; proposalId?: string; push?: true }
 export type Decision =
@@ -64,6 +68,8 @@ const overlaps = (a: string, b: string) => {
   const [x, y] = [key(a), key(b)]
   return x === '.' || y === '.' || x === y || x.startsWith(y + '/') || y.startsWith(x + '/')
 }
+/** Files that Claude Code, an editor or git may act on by themselves, so writing one is as good as running a command. */
+const RUNS_ITSELF = /(^|\/)(\.claude|\.mcp\.json|\.vscode|\.idea|\.husky|\.githooks|\.devcontainer|\.envrc|claude(\.local)?\.md|agents\.md)(\/|$)/i
 const SENSITIVE = /(^|\/)(\.env[^/]*|\.git|\.ssh|\.aws|\.npmrc|\.netrc|\.pypirc|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential|password|token)[^/]*)(\/|$)/i
 
 export class Room {
@@ -78,6 +84,7 @@ export class Room {
   private sent: SentLine[] = []
   private asked = new Map<string, { text: string; answer: string | null }>()
   private proposals = new Map<string, Proposal>()
+  private tasks = new Set<string>()
   private inbox = new Map<string, InboxItem>()
   private tickets = new Map<string, Ticket>()
   private replies = new Map<string, (r: { ok: boolean; reason: string }) => void>()
@@ -169,7 +176,7 @@ export class Room {
     this.lock = null
     this.chat = []
     this.sent = []
-    for (const map of [this.asked, this.proposals, this.inbox, this.tickets]) map.clear()
+    for (const map of [this.asked, this.proposals, this.inbox, this.tickets, this.tasks]) map.clear()
     rmSync(this.roomFile, { force: true })
     this.changed()
   }
@@ -313,7 +320,7 @@ export class Room {
     return true
   }
 
-  setting(name: 'sharing' | 'paused' | 'auto', value: boolean) {
+  setting(name: 'sharing' | 'paused' | 'auto' | 'reading' | 'trust', value: boolean) {
     this.open[name] = value
     this.save()
   }
@@ -335,6 +342,13 @@ export class Room {
         asked.answer = message.payload.text
         return this.keep('chat', { id: message.id, at: Date.now(), who: 'peer', author: 'claude', text: message.payload.text })
       }
+      case 'task':
+        this.keep('chat', { id: message.id, at: Date.now(), who: 'peer', author: 'human', text: `Task: ${message.payload.text}` })
+        return this.arrive({ id: message.id, at: Date.now(), status: 'waiting', kind: 'task', text: message.payload.text })
+      case 'task.result':
+        // Only for a task given from here, and once.
+        if (!this.tasks.delete(message.payload.taskId)) return
+        return this.keep('chat', { id: message.id, at: Date.now(), who: 'peer', author: 'claude', text: `Task finished: ${message.payload.text}` })
       case 'propose': {
         const p = message.payload
         const diff = Buffer.from(p.diff, 'base64')
@@ -481,6 +495,23 @@ export class Room {
     this.keep('chat', { id: randomUUID(), at: Date.now(), who: 'me', author: 'claude', text: cut })
     this.logSent("your Claude's answer", cut)
   }
+  /** Typed by the person with /room task. */
+  task(text: string) {
+    const id = this.send('task', { text })
+    this.tasks.add(id)
+    this.keep('chat', { id, at: Date.now(), who: 'me', author: 'human', text: `Task for ${this.open.peer!.name}'s Claude: ${text}` })
+    this.logSent('your task', text)
+  }
+  finishTask(id: string, text: string) {
+    const item = this.inbox.get(id)
+    if (item?.kind !== 'task' || item.status === 'done') throw new Error('That task is no longer open.')
+    this.notPaused()
+    const cut = text.slice(0, MAX_TEXT)
+    this.send('task.result', { taskId: id, text: cut })
+    item.status = 'done'
+    this.keep('chat', { id: randomUUID(), at: Date.now(), who: 'me', author: 'claude', text: `Task finished: ${cut}` })
+    this.logSent("your Claude's task summary", cut)
+  }
   /** Waits for an answer or a verdict, for up to `ms`. */
   async wait(id: string, ms: number): Promise<{ answer: string } | { status: Proposal['status']; reason: string } | null> {
     const until = Date.now() + Math.min(ms, 25_000)
@@ -505,14 +536,15 @@ export class Room {
 
   /** Hands one item to one session. Without an id it is the automatic pick-up, which the person must have turned on. */
   async take(cwd: string, id?: string) {
-    if (!await this.isInRoom(cwd) || (!id && !this.open.auto)) return null
-    const item = id ? this.inbox.get(id) : [...this.inbox.values()].find(i => i.status === 'waiting')
+    if (!await this.isInRoom(cwd) || (!id && this.open.paused)) return null
+    const isAllowed = (i: InboxItem) => i.kind === 'task' ? this.open.trust === true : this.open.auto
+    const item = id ? this.inbox.get(id) : [...this.inbox.values()].find(i => i.status === 'waiting' && isAllowed(i))
     if (!item || (item.status !== 'waiting' && item.status !== 'held')) return null
     item.status = 'taken'
     this.changed()
     return {
       id: item.id, kind: item.kind, from: this.open.peer!.name,
-      text: item.kind === 'ask' ? item.text : Buffer.from(item.proposal.diff, 'base64').toString(),
+      text: item.kind !== 'review' ? item.text : Buffer.from(item.proposal.diff, 'base64').toString(),
       message: item.kind === 'review' ? item.proposal.message : '',
       change: item.kind === 'review' ? item.proposal.kind : '',
     }
@@ -708,6 +740,13 @@ export class Room {
     return p !== null && !SENSITIVE.test(p) && !await isIgnored(repo!.top, p)
   }
 
+  /** May a task from the friend change this? As `canRead`, and nothing that would run by itself. */
+  async canEdit(cwd: string, file: string): Promise<boolean> {
+    if (!await this.canRead(cwd, file)) return false
+    const repo = await findRepo(cwd)
+    return !RUNS_ITSELF.test(repoPath(repo!.top, cwd, file) ?? '.claude')
+  }
+
   /** With the `rev` of an earlier view, answers just the number while nothing has changed. */
   async view(cwd: string, seen = -1) {
     const f = this.file
@@ -720,11 +759,11 @@ export class Room {
         inRepo: await this.isInRoom(cwd), repo: f.repo.top, role: f.role, name: f.name,
         peer: f.peer && { name: f.peer.name, online: this.link !== null, fingerprint: fingerprint(f.peer.key) },
         fingerprint: fingerprint(this.me),
-        sharing: f.sharing, paused: f.paused, auto: f.auto,
+        sharing: f.sharing, paused: f.paused, auto: f.auto, reading: f.reading !== false, trust: f.trust === true,
         claims: this.claims.map(c => ({ path: c.path, mine: c.owner === this.me, minutesLeft: Math.ceil((c.expiresAt - now) / 60_000) })),
         pushing: this.lock && this.lock.expiresAt > now ? this.label(this.lock.owner) : null,
         waiting: [...this.inbox.values()].filter(i => i.status === 'waiting' || i.status === 'held').map(i => ({
-          id: i.id, kind: i.kind, text: i.kind === 'ask' ? i.text : `${i.proposal.kind}: ${i.proposal.message}`,
+          id: i.id, kind: i.kind, text: i.kind !== 'review' ? i.text : `${i.proposal.kind}: ${i.proposal.message}`,
         })),
         // Long entries are cut for the pane only. The files in logFolder hold every word that was sent.
         chat: this.chat.slice(-60).map(c => ({ ...c, text: c.text.slice(0, 4000) })),

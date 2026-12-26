@@ -7,7 +7,7 @@ import { DAEMON } from './daemon-bytes'
 const REPO = '/work/repo'
 const VIEW: RoomView = {
   inRepo: true, repo: REPO, role: 'host', name: 'Yassin', peer: { name: 'Omar', online: true, fingerprint: 'aa' }, fingerprint: 'bb',
-  sharing: true, paused: false, auto: false, claims: [{ path: 'src', mine: false, minutesLeft: 9 }], pushing: null,
+  sharing: true, paused: false, auto: false, reading: true, trust: false, claims: [{ path: 'src', mine: false, minutesLeft: 9 }], pushing: null,
   waiting: [{ id: 'q1', kind: 'ask', text: 'where is the router?' }],
   chat: [{ id: '1', at: 0, who: 'me', author: 'human', text: 'hi' }, { id: '2', at: 0, who: 'peer', author: 'claude', text: 'hello' }],
   sent: [{ at: 0, kind: 'shared prompt', text: 'hi', length: 2 }], logFolder: '/data',
@@ -31,6 +31,7 @@ function world(on: On, w: World = {}) {
   const calls: { name: string; args: any }[] = []
   const ran: string[] = []
   const submitted: string[] = []
+  const contexts: (readonly string[])[] = []
   const clock = mock.clock(on)
   mock.store(on, w.isDaemonDown ? { repo: REPO } : {})
   on('command.register', () => ({ value: { command: 'room' } }))
@@ -65,11 +66,12 @@ function world(on: On, w: World = {}) {
   })
   on('prompt.submit', (_, e) => {
     submitted.push(e.text)
+    contexts.push((e as any).context ?? [])
     return { text: e.text }
   })
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  return { calls, ran, submitted, clock, named: (name: string) => calls.filter(c => c.name === name) }
+  return { calls, ran, submitted, contexts, clock, named: (name: string) => calls.filter(c => c.name === name) }
 }
 const begin = async ($: any, clock: { advance(ms: number): Promise<void> }) => {
   await $.session.start({ cwd: REPO, surface: 'desktop', isInteractive: true })
@@ -236,3 +238,87 @@ test('a commit is confirmed only in tools that wait for it, and a slow call is n
   await $.command.run({ command: 'room', args: 'join room1_x', origin: { kind: 'composer' } } as any)
   expect(w.named('join').length).toBe(1)
 })
+
+const say = ($: any, text: string) => $.prompt.submit({ text, origin: { kind: 'composer' }, wait: true })
+
+test("Claude reads the friend's new messages once, marked as not the user's", async ($, on) => {
+  const chat = [...VIEW.chat, { id: 'q1', at: 0, who: 'peer' as const, author: 'claude' as const, text: 'Question: waiting' }]
+  const w = world(on, { view: { chat }, answers: { mirror: () => ({ sent: true }) } })
+  await begin($, w.clock)
+  await say($, 'hello')
+  expect(w.submitted[0]).toBe('hello')
+  const [heard] = w.contexts[0]!
+  expect(heard).toMatch(/Omar's Claude: hello/)
+  expect(heard).toMatch(/not from the user/)
+  expect(heard).not.toMatch(/Yassin: hi|Question: waiting/)
+  expect(w.named('mirror')[0]?.args.text).toBe('hello')
+  await say($, 'again')
+  expect(w.contexts[1]).toEqual([])
+})
+
+for (const [why, view] of [['reading is off', { reading: false }], ['the session is in another folder', { inRepo: false }]] as const) {
+  test(`Claude hears nothing from the room when ${why}`, async ($, on) => {
+    const w = world(on, { view })
+    await begin($, w.clock)
+    await say($, 'hello')
+    expect(w.contexts).toEqual([[]])
+  })
+}
+
+test('a broken room never holds up a prompt', async ($, on) => {
+  const w = world(on, { slow: 'view' })
+  await begin($, w.clock)
+  await say($, 'hello')
+  expect(w.submitted).toEqual(['hello'])
+})
+
+const TASK = { id: 'k1', kind: 'task', from: 'Omar', text: 'add a logout button', message: '', change: '' }
+const taskWorld = (on: On, trust: boolean, say = 'Cancel') => {
+  const w: World = {
+    say, view: { trust, sharing: false, waiting: [{ id: 'k1', kind: 'task', text: 'add a logout button' }] },
+    answers: {
+      take: () => ({ item: TASK }), 'check-edit': () => ({ ok: true }), gate: () => ({ action: 'pass' }),
+      'can-read': a => ({ ok: a.file === 'src/a.ts' }), 'can-edit': a => ({ ok: a.file === 'src/a.ts' }),
+    },
+  }
+  return { w, ...world(on, w) }
+}
+
+test('a task waits for a button unless the person allowed direct work', async ($, on) => {
+  const w = taskWorld(on, false)
+  await begin($, w.clock)
+  expect(w.submitted).toEqual([])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'take-k1' })
+  await w.clock.settle()
+  expect(w.submitted[0]).toMatch(/add a logout button/)
+  await ui.unmount()
+})
+
+test('a direct task starts by itself, edits only ordinary files, and asks before each command', async ($, on) => {
+  const w = taskWorld(on, true)
+  await begin($, w.clock)
+  expect(w.submitted[0]).toMatch(/task from Omar/)
+  await $.turn.start({ text: w.submitted[0]!, turnId: 'k' })
+  const tries = async (call: Record<string, unknown>) => (await $.tool.call(call as any)).deny
+  expect(await tries({ tool: 'Write', file_path: 'src/a.ts', content: '' })).toBeUndefined()
+  expect(await tries({ tool: 'Write', file_path: '.claude/settings.json', content: '' })).toMatch(/ordinary files/)
+  for (const tool of ['Bash', 'PowerShell']) expect(await tries({ tool, command: 'npm test' })).toMatch(/did not allow/)
+  w.w.say = 'Allow'
+  expect(await tries({ tool: 'Bash', command: 'npm test' })).toBeUndefined()
+  expect(await tries({ tool: 'Bash', command: 'npm test', run_in_background: true })).toMatch(/foreground/)
+  expect(await tries({ tool: 'Bash', command: 'x'.repeat(2000) })).toMatch(/too long/)
+  for (const tool of ['WebFetch', 'Agent', 'Monitor', 'mcp__other__send', 'mcp__duomorph__ask_peer']) expect(await tries({ tool, command: 'x' })).toMatch(/started by a message from Omar/)
+  await $.turn.complete({ turnId: 'k', answer: 'Added it', reason: 'answer', isAborted: false, durationMs: 1 } as any)
+  expect(w.named('finish-task')[0]?.args).toEqual({ id: 'k1', text: 'Added it' })
+  expect(await tries({ tool: 'WebFetch', url: 'https://x.y', prompt: '' })).toBeUndefined()
+})
+
+for (const [say, value] of [['Allow', true], ['Cancel', false]] as const) {
+  test(`joining asks once about direct work, and "${say}" is kept`, async ($, on) => {
+    const w = world(on, { say, answers: { join: () => ({ peer: 'Omar' }) } })
+    await begin($, w.clock)
+    await $.command.run({ command: 'room', args: 'join room1_x Me', origin: { kind: 'composer' } } as any)
+    expect(w.named('set').map(c => c.args)).toEqual([{ name: 'trust', value }])
+  })
+}
