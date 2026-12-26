@@ -1,0 +1,41 @@
+# Publishes a version tag (v1.2.3) to npm with provenance, then makes a GitHub release.
+# It cannot publish while the packages are marked "private". See docs/releasing.md.
+name: Publish
+on:
+  push:
+    tags: ['v*.*.*']
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: write # makes the release
+      id-token: write # proves to npm which workflow built the packages
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      # No cache here: a release must not depend on what another run stored.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26, registry-url: 'https://registry.npmjs.org' }
+      - run: npm ci --ignore-scripts
+      - run: npx tsc -b packages/protocol packages/daemon && node scripts/check.mjs "$GITHUB_REF_NAME"
+      - run: npm test
+      - name: Publish what is not on npm yet
+        run: |
+          for folder in packages/protocol packages/daemon; do
+            name=$(node -p "require('./$folder/package.json').name")
+            if npm view "$name@${GITHUB_REF_NAME#v}" version >/dev/null 2>&1; then
+              echo "$name is already published"
+            else
+              npm publish --workspace "$folder" --provenance --access public --ignore-scripts
+            fi
+          done
+      - name: Make the release from the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## /{on = ($2 == v); next} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --repo "$GITHUB_REPOSITORY"

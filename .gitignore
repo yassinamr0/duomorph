@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.claude-plugin/types/
+*.log
+.DS_Store
+plugin/tests/daemon-bytes.ts

@@ -1,0 +1,9 @@
+{
+  "name": "duomorph",
+  "version": "0.1.0",
+  "description": "A room for two people and their Claudes: a shared chat pane, file claims, and commits the other Claude has to approve.",
+  "author": { "name": "yassinamr0" },
+  "license": "MIT",
+  "network": { "hosts": ["127.0.0.1"] },
+  "types": "./types/index.d.ts"
+}
