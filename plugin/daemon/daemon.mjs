@@ -732,19 +732,18 @@ async function gatedAliases(top) {
   });
 }
 var isIgnored = (top, file) => git(top, "check-ignore", "-q", "--", file).then(() => true, () => false);
-function repoPath(top, cwd, file) {
-  const full = path3.resolve(cwd, file);
-  let real = full;
+function realPath(full) {
   for (let dir = full; ; dir = path3.dirname(dir)) {
     try {
-      real = path3.join(realpathSync.native(dir), path3.relative(dir, full));
-      break;
+      return path3.join(realpathSync.native(dir), path3.relative(dir, full));
     } catch {
       if (dir === path3.dirname(dir))
-        break;
+        return full;
     }
   }
-  const relative = path3.relative(top, real);
+}
+function repoPath(top, cwd, file) {
+  const relative = path3.relative(realPath(path3.resolve(top)), realPath(path3.resolve(cwd, file)));
   if (relative === ".." || relative.startsWith(".." + path3.sep) || path3.isAbsolute(relative))
     return null;
   return relative.split(path3.sep).join("/").normalize("NFC") || ".";

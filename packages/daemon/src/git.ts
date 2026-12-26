@@ -90,20 +90,20 @@ export async function gatedAliases(top: string): Promise<string[]> {
 export const isIgnored = (top: string, file: string) =>
   git(top, 'check-ignore', '-q', '--', file).then(() => true, () => false)
 
-/** A path as both computers would write it, or null when it is outside the repository. */
-export function repoPath(top: string, cwd: string, file: string): string | null {
-  const full = path.resolve(cwd, file)
-  let real = full
-  // The file may not exist yet, so resolve links on the nearest folder that does.
+/** The true place of a path that may not exist yet: links are resolved on the nearest folder that does. */
+function realPath(full: string): string {
   for (let dir = full; ; dir = path.dirname(dir)) {
     try {
-      real = path.join(realpathSync.native(dir), path.relative(dir, full))
-      break
+      return path.join(realpathSync.native(dir), path.relative(dir, full))
     } catch {
-      if (dir === path.dirname(dir)) break
+      if (dir === path.dirname(dir)) return full
     }
   }
-  const relative = path.relative(top, real)
+}
+
+/** A path as both computers would write it, or null when it is outside `top`. */
+export function repoPath(top: string, cwd: string, file: string): string | null {
+  const relative = path.relative(realPath(path.resolve(top)), realPath(path.resolve(cwd, file)))
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null
   return relative.split(path.sep).join('/').normalize('NFC') || '.'
 }

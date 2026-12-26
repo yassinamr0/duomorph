@@ -250,6 +250,11 @@ test("a friend's turn reads only ordinary files of this repository, and room fil
   }
   assert.equal(await host.canRead(root, 'yassin/app.js'), false)
   assert.equal((await host.checkEdit(a, path.join(dirs.a, 'room.json'))).ok, false)
+  const link = path.join(root, 'data-link')
+  symlinkSync(dirs.a, link, 'junction')
+  const linked = new Room(link) // the data folder itself may be reached through a link or a short Windows name
+  assert.equal((await linked.checkEdit(a, path.join(dirs.a, 'room.json'))).ok, false)
+  assert.equal((await linked.checkEdit(a, path.join(link, 'room.json'))).ok, false)
   await refused(host, a, 'npx duomorph leave', /Only the user/)
   await refused(host, a, 'cat ~/.duomorph/api.json', /Only the user/)
   assert.equal((await host.gate(root, 'git status')).action, 'pass')
