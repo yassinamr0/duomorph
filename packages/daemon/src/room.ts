@@ -19,6 +19,11 @@ const CLAIM_MS = 30 * 60_000
 const LOCK_MS = 5 * 60_000
 const REPLY_MS = 10_000
 const KEEP = 200
+/** Two agents may go back and forth this often before a person has to say something, so they cannot run all night. */
+const MAX_HOPS = 10
+/** You join a room with someone you trust, so everything starts on. `safe` turns the limits on. */
+const OPEN = { sharing: true, reading: true, auto: true, trust: true, guard: false, confirm: false }
+const SAFE = { sharing: false, auto: false, trust: false, guard: true, confirm: true }
 
 type Lease = { path: string; owner: string; expiresAt: number }
 type RoomFile = {
@@ -38,6 +43,10 @@ type RoomFile = {
   auto: boolean
   /** Whether the friend's tasks start without a button press. Only the person on this computer turns it on. */
   trust?: boolean
+  /** Whether turns the friend starts are limited to project files, with a question before each command. */
+  guard?: boolean
+  /** Whether the person confirms each commit and push. */
+  confirm?: boolean
   claims: Lease[]
   /** Commits made here under an approval. A push may carry only these. */
   approvedCommits: string[]
@@ -52,13 +61,13 @@ type Proposal = Payloads['propose'] & {
 }
 /** `held` waits for the person: it was tried once, so it is never picked up on its own again. */
 type InboxItem = { id: string; at: number; status: 'waiting' | 'held' | 'taken' | 'done' } & (
-  | { kind: 'ask' | 'task'; text: string }
+  | { kind: 'ask' | 'task'; text: string; author: 'human' | 'claude'; hops: number }
   | { kind: 'review'; proposal: Payloads['propose'] })
 type Ticket = { cwd: string; command: string; proposalId?: string; push?: true }
 export type Decision =
   | { action: 'pass' }
   | { action: 'deny'; reason: string }
-  | { action: 'confirm'; ticket: string; summary: string }
+  | { action: 'confirm'; ticket: string; summary: string; needsPerson: boolean }
 type Verdict = { action: 'pass' } | { action: 'deny'; reason: string } | { action: 'ok'; summary: string; ticket: Ticket }
 
 const deny = (reason: string) => ({ action: 'deny', reason }) as const
@@ -84,7 +93,7 @@ export class Room {
   private sent: SentLine[] = []
   private asked = new Map<string, { text: string; answer: string | null }>()
   private proposals = new Map<string, Proposal>()
-  private tasks = new Set<string>()
+  private tasks = new Map<string, { text: string; result: string | null }>()
   private inbox = new Map<string, InboxItem>()
   private tickets = new Map<string, Ticket>()
   private replies = new Map<string, (r: { ok: boolean; reason: string }) => void>()
@@ -131,7 +140,7 @@ export class Room {
     if (!this.file) {
       this.file = {
         id: randomUUID(), role: 'host', name: cleanName(name), repo, hostKey: this.me, addresses: [], port: 0,
-        peer: null, invite: null, sharing: false, paused: false, auto: false, claims: [], approvedCommits: [],
+        peer: null, invite: null, ...OPEN, paused: false, claims: [], approvedCommits: [],
       }
       try {
         await this.host()
@@ -156,7 +165,7 @@ export class Room {
     const before = this.file
     this.file = {
       id: invite.room, role: 'guest', name: cleanName(name), repo, hostKey: invite.hostKey, addresses: invite.addresses,
-      port: 0, peer: null, invite, sharing: false, paused: false, auto: false, claims: [],
+      port: 0, peer: null, invite, ...OPEN, paused: false, claims: [],
       approvedCommits: before?.approvedCommits ?? [],
     }
     if (!await this.dialOnce()) {
@@ -320,8 +329,12 @@ export class Room {
     return true
   }
 
-  setting(name: 'sharing' | 'paused' | 'auto' | 'reading' | 'trust', value: boolean) {
+  setting(name: 'sharing' | 'paused' | 'auto' | 'reading' | 'trust' | 'guard' | 'confirm', value: boolean) {
     this.open[name] = value
+    this.save()
+  }
+  safe(value: boolean) {
+    Object.assign(this.open, value ? SAFE : OPEN)
     this.save()
   }
   private notPaused() {
@@ -335,7 +348,7 @@ export class Room {
         return this.keep('chat', { id: message.id, at: Date.now(), who: 'peer', ...message.payload })
       case 'ask':
         this.keep('chat', { id: message.id, at: Date.now(), who: 'peer', author: 'claude', text: `Question: ${message.payload.text}` })
-        return this.arrive({ id: message.id, at: Date.now(), status: 'waiting', kind: 'ask', text: message.payload.text })
+        return this.arrive({ id: message.id, at: Date.now(), status: 'waiting', kind: 'ask', text: message.payload.text, author: 'claude', hops: hopsOf(message.payload.hops) })
       case 'answer': {
         const asked = this.asked.get(message.payload.askId)
         if (!asked || asked.answer !== null) return
@@ -343,11 +356,12 @@ export class Room {
         return this.keep('chat', { id: message.id, at: Date.now(), who: 'peer', author: 'claude', text: message.payload.text })
       }
       case 'task':
-        this.keep('chat', { id: message.id, at: Date.now(), who: 'peer', author: 'human', text: `Task: ${message.payload.text}` })
-        return this.arrive({ id: message.id, at: Date.now(), status: 'waiting', kind: 'task', text: message.payload.text })
+        this.keep('chat', { id: message.id, at: Date.now(), who: 'peer', author: message.payload.author === 'claude' ? 'claude' : 'human', text: `Task: ${message.payload.text}` })
+        return this.arrive({ id: message.id, at: Date.now(), status: 'waiting', kind: 'task', text: message.payload.text, author: message.payload.author === 'claude' ? 'claude' : 'human', hops: hopsOf(message.payload.hops) })
       case 'task.result':
         // Only for a task given from here, and once.
-        if (!this.tasks.delete(message.payload.taskId)) return
+        if (this.tasks.get(message.payload.taskId)?.result !== null) return
+        this.tasks.get(message.payload.taskId)!.result = message.payload.text
         return this.keep('chat', { id: message.id, at: Date.now(), who: 'peer', author: 'claude', text: `Task finished: ${message.payload.text}` })
       case 'propose': {
         const p = message.payload
@@ -476,10 +490,11 @@ export class Room {
 
   // ---- questions between the Claudes
 
-  ask(text: string): string {
+  ask(text: string, hops = 0): string {
     this.notPaused()
+    fewEnough(hops)
     for (const [id, asked] of this.asked) if (asked.text === text) return id
-    const id = this.send('ask', { text })
+    const id = this.send('ask', { text, hops })
     this.asked.set(id, { text, answer: null })
     this.keep('chat', { id, at: Date.now(), who: 'me', author: 'claude', text: `Question: ${text}` })
     this.logSent("your Claude's question", text)
@@ -495,12 +510,18 @@ export class Room {
     this.keep('chat', { id: randomUUID(), at: Date.now(), who: 'me', author: 'claude', text: cut })
     this.logSent("your Claude's answer", cut)
   }
-  /** Typed by the person with /room task. */
-  task(text: string) {
-    const id = this.send('task', { text })
-    this.tasks.add(id)
-    this.keep('chat', { id, at: Date.now(), who: 'me', author: 'human', text: `Task for ${this.open.peer!.name}'s Claude: ${text}` })
-    this.logSent('your task', text)
+  /** From the person, with /room task, or from their Claude, with give_task. */
+  task(text: string, author: 'human' | 'claude' = 'human', hops = 0): string {
+    if (author === 'claude') {
+      this.notPaused()
+      fewEnough(hops)
+      for (const [id, task] of this.tasks) if (task.text === text && task.result === null) return id
+    }
+    const id = this.send('task', { text, author, hops })
+    this.tasks.set(id, { text, result: null })
+    this.keep('chat', { id, at: Date.now(), who: 'me', author, text: `Task for ${this.open.peer!.name}'s Claude: ${text}` })
+    this.logSent(author === 'human' ? 'your task' : "your Claude's task", text)
+    return id
   }
   finishTask(id: string, text: string) {
     const item = this.inbox.get(id)
@@ -516,7 +537,7 @@ export class Room {
   async wait(id: string, ms: number): Promise<{ answer: string } | { status: Proposal['status']; reason: string } | null> {
     const until = Date.now() + Math.min(ms, 25_000)
     for (;;) {
-      const answer = this.asked.get(id)?.answer
+      const answer = this.asked.get(id)?.answer ?? this.tasks.get(id)?.result
       if (typeof answer === 'string') return { answer }
       const p = this.proposals.get(id)
       if (p && p.status !== 'pending') return { status: p.status, reason: p.reason }
@@ -547,6 +568,7 @@ export class Room {
       text: item.kind !== 'review' ? item.text : Buffer.from(item.proposal.diff, 'base64').toString(),
       message: item.kind === 'review' ? item.proposal.message : '',
       change: item.kind === 'review' ? item.proposal.kind : '',
+      author: item.kind === 'review' ? 'claude' : item.author, hops: item.kind === 'review' ? 0 : item.hops,
     }
   }
   /** The session could not use it, or the person passed. */
@@ -678,7 +700,7 @@ export class Room {
     if (verdict.action !== 'ok') return verdict
     const ticket = randomUUID()
     this.tickets.set(ticket, verdict.ticket)
-    return { action: 'confirm', ticket, summary: verdict.summary }
+    return { action: 'confirm', ticket, summary: verdict.summary, needsPerson: this.open.confirm !== false }
   }
 
   /** Checks everything again after the person said yes, since files may have changed while they read. */
@@ -759,7 +781,7 @@ export class Room {
         inRepo: await this.isInRoom(cwd), repo: f.repo.top, role: f.role, name: f.name,
         peer: f.peer && { name: f.peer.name, online: this.link !== null, fingerprint: fingerprint(f.peer.key) },
         fingerprint: fingerprint(this.me),
-        sharing: f.sharing, paused: f.paused, auto: f.auto, reading: f.reading !== false, trust: f.trust === true,
+        sharing: f.sharing, paused: f.paused, auto: f.auto, reading: f.reading !== false, trust: f.trust === true, guard: f.guard !== false, confirm: f.confirm !== false,
         claims: this.claims.map(c => ({ path: c.path, mine: c.owner === this.me, minutesLeft: Math.ceil((c.expiresAt - now) / 60_000) })),
         pushing: this.lock && this.lock.expiresAt > now ? this.label(this.lock.owner) : null,
         waiting: [...this.inbox.values()].filter(i => i.status === 'waiting' || i.status === 'held').map(i => ({
@@ -774,6 +796,10 @@ export class Room {
   }
 }
 
+const hopsOf = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0 ? n as number : 0
+const fewEnough = (hops: number) => {
+  if (hops > MAX_HOPS) throw new Error('The two Claudes have gone back and forth many times without a person. Finish here and tell the user where things stand.')
+}
 const ticketRemote = (command: string) => {
   const parsed = readGitCommand(command)
   return parsed.kind === 'push' ? parsed.remote : 'origin'

@@ -10,10 +10,11 @@ export type Claim = { path: string; owner: string; ttlMs: number }
 
 export type Payloads = {
   chat: { author: 'human' | 'claude'; text: string }
-  ask: { text: string }
+  /** `hops` counts how many agents in a row passed this on without a person. */
+  ask: { text: string; hops?: number }
   answer: { askId: string; text: string }
   /** Work one person gives the other's agent. The receiving side decides whether it runs. */
-  task: { text: string }
+  task: { text: string; author?: 'human' | 'claude'; hops?: number }
   'task.result': { taskId: string; text: string }
   'claim.request': { paths: string[] }
   'claim.result': { requestId: string; ok: boolean; reason: string }

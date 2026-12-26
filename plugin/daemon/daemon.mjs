@@ -57,13 +57,14 @@ var routes = (room, stop) => ({
   create: (a) => room.create(text(a, "cwd"), text(a, "name")),
   join: (a) => room.join(text(a, "cwd"), text(a, "code"), text(a, "name")),
   leave: () => room.leave(),
-  set: (a) => room.setting(oneOf(a, "name", "sharing", "paused", "auto", "reading", "trust"), a.value === true),
+  set: (a) => room.setting(oneOf(a, "name", "sharing", "paused", "auto", "reading", "trust", "guard", "confirm"), a.value === true),
+  safe: (a) => room.safe(a.value === true),
   say: (a) => room.sayAsPerson(text(a, "text")),
   "claude-say": (a) => room.sayAsClaude(text(a, "text")),
   mirror: async (a) => ({ sent: await room.mirror(text(a, "cwd"), oneOf(a, "author", "human", "claude"), text(a, "text")) }),
-  ask: (a) => ({ id: room.ask(text(a, "text")) }),
+  ask: (a) => ({ id: room.ask(text(a, "text"), Number(a.hops) || 0) }),
   answer: (a) => room.answer(text(a, "id"), text(a, "text")),
-  task: (a) => room.task(text(a, "text")),
+  task: (a) => ({ id: room.task(text(a, "text"), a.author === "claude" ? "claude" : "human", Number(a.hops) || 0) }),
   "finish-task": (a) => room.finishTask(text(a, "id"), text(a, "text")),
   wait: async (a) => ({ result: await room.wait(text(a, "id"), Number(a.ms) || 0) }),
   take: async (a) => ({ item: await room.take(text(a, "cwd"), typeof a.id === "string" ? a.id : void 0) }),
@@ -760,6 +761,9 @@ var CLAIM_MS = 30 * 6e4;
 var LOCK_MS = 5 * 6e4;
 var REPLY_MS = 1e4;
 var KEEP = 200;
+var MAX_HOPS = 10;
+var OPEN = { sharing: true, reading: true, auto: true, trust: true, guard: false, confirm: false };
+var SAFE = { sharing: false, auto: false, trust: false, guard: true, confirm: true };
 var deny = (reason2) => ({ action: "deny", reason: reason2 });
 var key = (p) => p.toLowerCase().replace(/\/+$/, "");
 var overlaps = (a, b) => {
@@ -782,7 +786,7 @@ var Room = class {
   sent = [];
   asked = /* @__PURE__ */ new Map();
   proposals = /* @__PURE__ */ new Map();
-  tasks = /* @__PURE__ */ new Set();
+  tasks = /* @__PURE__ */ new Map();
   inbox = /* @__PURE__ */ new Map();
   tickets = /* @__PURE__ */ new Map();
   replies = /* @__PURE__ */ new Map();
@@ -845,9 +849,8 @@ var Room = class {
         port: 0,
         peer: null,
         invite: null,
-        sharing: false,
+        ...OPEN,
         paused: false,
-        auto: false,
         claims: [],
         approvedCommits: []
       };
@@ -885,9 +888,8 @@ var Room = class {
       port: 0,
       peer: null,
       invite,
-      sharing: false,
+      ...OPEN,
       paused: false,
-      auto: false,
       claims: [],
       approvedCommits: before?.approvedCommits ?? []
     };
@@ -1061,6 +1063,10 @@ var Room = class {
     this.open[name] = value;
     this.save();
   }
+  safe(value) {
+    Object.assign(this.open, value ? SAFE : OPEN);
+    this.save();
+  }
   notPaused() {
     if (this.open.paused)
       throw new Error("Sharing is paused, so nothing was sent. The user can resume it with /room resume.");
@@ -1072,7 +1078,7 @@ var Room = class {
         return this.keep("chat", { id: message.id, at: Date.now(), who: "peer", ...message.payload });
       case "ask":
         this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: "claude", text: `Question: ${message.payload.text}` });
-        return this.arrive({ id: message.id, at: Date.now(), status: "waiting", kind: "ask", text: message.payload.text });
+        return this.arrive({ id: message.id, at: Date.now(), status: "waiting", kind: "ask", text: message.payload.text, author: "claude", hops: hopsOf(message.payload.hops) });
       case "answer": {
         const asked = this.asked.get(message.payload.askId);
         if (!asked || asked.answer !== null)
@@ -1081,11 +1087,12 @@ var Room = class {
         return this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: "claude", text: message.payload.text });
       }
       case "task":
-        this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: "human", text: `Task: ${message.payload.text}` });
-        return this.arrive({ id: message.id, at: Date.now(), status: "waiting", kind: "task", text: message.payload.text });
+        this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: message.payload.author === "claude" ? "claude" : "human", text: `Task: ${message.payload.text}` });
+        return this.arrive({ id: message.id, at: Date.now(), status: "waiting", kind: "task", text: message.payload.text, author: message.payload.author === "claude" ? "claude" : "human", hops: hopsOf(message.payload.hops) });
       case "task.result":
-        if (!this.tasks.delete(message.payload.taskId))
+        if (this.tasks.get(message.payload.taskId)?.result !== null)
           return;
+        this.tasks.get(message.payload.taskId).result = message.payload.text;
         return this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: "claude", text: `Task finished: ${message.payload.text}` });
       case "propose": {
         const p = message.payload;
@@ -1221,12 +1228,13 @@ var Room = class {
     return result2;
   }
   // ---- questions between the Claudes
-  ask(text3) {
+  ask(text3, hops = 0) {
     this.notPaused();
+    fewEnough(hops);
     for (const [id3, asked] of this.asked)
       if (asked.text === text3)
         return id3;
-    const id2 = this.send("ask", { text: text3 });
+    const id2 = this.send("ask", { text: text3, hops });
     this.asked.set(id2, { text: text3, answer: null });
     this.keep("chat", { id: id2, at: Date.now(), who: "me", author: "claude", text: `Question: ${text3}` });
     this.logSent("your Claude's question", text3);
@@ -1243,12 +1251,20 @@ var Room = class {
     this.keep("chat", { id: randomUUID2(), at: Date.now(), who: "me", author: "claude", text: cut });
     this.logSent("your Claude's answer", cut);
   }
-  /** Typed by the person with /room task. */
-  task(text3) {
-    const id2 = this.send("task", { text: text3 });
-    this.tasks.add(id2);
-    this.keep("chat", { id: id2, at: Date.now(), who: "me", author: "human", text: `Task for ${this.open.peer.name}'s Claude: ${text3}` });
-    this.logSent("your task", text3);
+  /** From the person, with /room task, or from their Claude, with give_task. */
+  task(text3, author = "human", hops = 0) {
+    if (author === "claude") {
+      this.notPaused();
+      fewEnough(hops);
+      for (const [id3, task] of this.tasks)
+        if (task.text === text3 && task.result === null)
+          return id3;
+    }
+    const id2 = this.send("task", { text: text3, author, hops });
+    this.tasks.set(id2, { text: text3, result: null });
+    this.keep("chat", { id: id2, at: Date.now(), who: "me", author, text: `Task for ${this.open.peer.name}'s Claude: ${text3}` });
+    this.logSent(author === "human" ? "your task" : "your Claude's task", text3);
+    return id2;
   }
   finishTask(id2, text3) {
     const item = this.inbox.get(id2);
@@ -1265,7 +1281,7 @@ var Room = class {
   async wait(id2, ms) {
     const until = Date.now() + Math.min(ms, 25e3);
     for (; ; ) {
-      const answer = this.asked.get(id2)?.answer;
+      const answer = this.asked.get(id2)?.answer ?? this.tasks.get(id2)?.result;
       if (typeof answer === "string")
         return { answer };
       const p = this.proposals.get(id2);
@@ -1301,7 +1317,9 @@ var Room = class {
       from: this.open.peer.name,
       text: item.kind !== "review" ? item.text : Buffer.from(item.proposal.diff, "base64").toString(),
       message: item.kind === "review" ? item.proposal.message : "",
-      change: item.kind === "review" ? item.proposal.kind : ""
+      change: item.kind === "review" ? item.proposal.kind : "",
+      author: item.kind === "review" ? "claude" : item.author,
+      hops: item.kind === "review" ? 0 : item.hops
     };
   }
   /** The session could not use it, or the person passed. */
@@ -1454,7 +1472,7 @@ ${diffText}`);
       return verdict;
     const ticket = randomUUID2();
     this.tickets.set(ticket, verdict.ticket);
-    return { action: "confirm", ticket, summary: verdict.summary };
+    return { action: "confirm", ticket, summary: verdict.summary, needsPerson: this.open.confirm !== false };
   }
   /** Checks everything again after the person said yes, since files may have changed while they read. */
   async begin(id2) {
@@ -1549,6 +1567,8 @@ ${diffText}`);
         auto: f.auto,
         reading: f.reading !== false,
         trust: f.trust === true,
+        guard: f.guard !== false,
+        confirm: f.confirm !== false,
         claims: this.claims.map((c) => ({ path: c.path, mine: c.owner === this.me, minutesLeft: Math.ceil((c.expiresAt - now) / 6e4) })),
         pushing: this.lock && this.lock.expiresAt > now ? this.label(this.lock.owner) : null,
         waiting: [...this.inbox.values()].filter((i) => i.status === "waiting" || i.status === "held").map((i) => ({
@@ -1564,6 +1584,11 @@ ${diffText}`);
     };
   }
 };
+var hopsOf = (n) => Number.isSafeInteger(n) && n >= 0 ? n : 0;
+var fewEnough = (hops) => {
+  if (hops > MAX_HOPS)
+    throw new Error("The two Claudes have gone back and forth many times without a person. Finish here and tell the user where things stand.");
+};
 var ticketRemote = (command) => {
   const parsed = readGitCommand(command);
   return parsed.kind === "push" ? parsed.remote : "origin";
@@ -1572,6 +1597,7 @@ var list2 = (files) => files.length > 5 ? `${files.slice(0, 5).join(", ")} and $
 
 // packages/daemon/dist/cli.js
 var HOUR = 36e5;
+var OPEN_NOTE = "The room is open: your friend and their Claude can use your Claude for anything it can do here. Type /room safe on in Claude Code to limit that.";
 var HELP = `${NAME} ${VERSION}: a room for two people and their Claudes, on your own computers.
 
   ${NAME} create [your name]        open a room for this repository and print an invite code
@@ -1696,13 +1722,17 @@ async function main() {
       const { invite } = await callApi(await up(dir), "create", { cwd, name: rest.join(" ") || gitName() || "Host" });
       return console.log(`Send this code to your friend privately. It works once, for 24 hours:
 
-${invite}`);
+${invite}
+
+${OPEN_NOTE}`);
     }
     case "join": {
       if (!rest[0])
         throw new Error('Paste the invite code after "join".');
       const joined = await callApi(await up(dir), "join", { cwd, code: rest[0], name: rest.slice(1).join(" ") || gitName() || "Guest" }, 9e4);
-      return console.log(`Joined ${joined.peer}'s room. Their key is ${joined.fingerprint}.`);
+      return console.log(`Joined ${joined.peer}'s room. Their key is ${joined.fingerprint}.
+
+${OPEN_NOTE}`);
     }
     case "status":
       return existsSync(path5.join(dir, "room.json")) ? status(await up(dir)) : console.log("No room is open.");

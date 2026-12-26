@@ -19,7 +19,7 @@ const until = async (what, check) => {
 }
 
 /** Yassin hosts and Omar joins, each in their own clone of one bare repository. */
-async function pair(t, { approvalMs, changeInvite = i => i } = {}) {
+async function pair(t, { approvalMs, changeInvite = i => i, isOpen = false } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'room-'))
   git(root, 'init', '-q', '--bare', '-b', 'main', 'origin.git')
   const person = name => {
@@ -41,6 +41,7 @@ async function pair(t, { approvalMs, changeInvite = i => i } = {}) {
   const guest = new Room(dirs.b, approvalMs)
   const { invite } = await host.create(a, 'Yassin')
   await guest.join(b, changeInvite(invite), 'Omar')
+  if (!isOpen) for (const side of [host, guest]) side.safe(true)
   await until('both connected', async () => (await host.view(a)).room.peer?.online && (await guest.view(b)).room.peer?.online)
   t.after(() => {
     host.stop()
@@ -323,5 +324,30 @@ test('a task starts directly only where that was allowed, and its result comes b
     ['.husky/pre-commit', false], ['.git/hooks/pre-commit', false], ['.env', false], ['private.txt', false], ['../yassin/app.js', false]]) {
     assert.equal(await guest.canEdit(b, file), ok, file)
   }
+})
+test('a new room is open on both sides, and each person can limit their own', async t => {
+  const { a, b, host, guest } = await pair(t, { isOpen: true })
+  const modes = async (room, cwd) => { const r = (await room.view(cwd)).room; return [r.sharing, r.reading, r.auto, r.trust, r.guard, r.confirm] }
+  assert.deepEqual(await modes(host, a), [true, true, true, true, false, false])
+  assert.deepEqual(await modes(guest, b), [true, true, true, true, false, false])
+  guest.safe(true)
+  assert.deepEqual(await modes(guest, b), [false, true, false, false, true, true])
+  assert.deepEqual(await modes(host, a), [true, true, true, true, false, false])
+  guest.safe(false)
+
+  const id = host.task('run the tests', 'claude')
+  assert.equal(host.task('run the tests', 'claude'), id, 'the same work is not given twice')
+  await until('it arrives', async () => (await waiting(guest, b)).length === 1)
+  const item = await guest.take(b)
+  assert.deepEqual([item.author, item.hops], ['claude', 0])
+  guest.finishTask(id, 'all pass')
+  assert.deepEqual(await host.wait(id, 5000), { answer: 'all pass' })
+  assert.throws(() => host.task('and again', 'claude', 11), /back and forth/)
+  assert.throws(() => host.ask('and again?', 11), /back and forth/)
+
+  stage(a, 'app.js', 'two\n')
+  await refused(host, a, COMMIT, /has not approved/)
+  await review(host, a, guest, b)
+  assert.equal((await host.gate(a, COMMIT)).needsPerson, false)
 })
 })

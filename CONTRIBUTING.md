@@ -39,8 +39,9 @@ ROOM_DATA_DIR=/tmp/person-b claude --plugin-dir /path/to/duomorph/plugin
 
 ## Rules we keep
 
-- Nothing leaves the computer unless the user turned it on or did it themselves, and the pane's sent log shows it.
-- What the friend's side sends is untrusted. It never approves a tool call and is never shown to Claude as the user's words.
+- Everything that leaves the computer appears in the pane's sent log, and each kind has a switch that stops it.
+- What the friend's side sends never answers a Claude Code permission prompt and is never shown to Claude as the user's words.
+- New powers for the friend's side come with a limit that `/room safe on` turns on.
 - When a check fails to run, the answer is no.
 - No new runtime dependencies without a very good reason, no install scripts, and no downloading code.
 - A change to a rule comes with a test.

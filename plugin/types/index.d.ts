@@ -11,6 +11,8 @@ export type RoomView = {
   auto: boolean
   reading: boolean
   trust: boolean
+  guard: boolean
+  confirm: boolean
   claims: { path: string; mine: boolean; minutesLeft: number }[]
   pushing: string | null
   waiting: { id: string; kind: 'ask' | 'review' | 'task'; text: string }[]

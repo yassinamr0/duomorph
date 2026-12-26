@@ -10,6 +10,7 @@ import { localAddresses } from './link.js'
 import { Room } from './room.js'
 
 const HOUR = 3600_000
+const OPEN_NOTE = 'The room is open: your friend and their Claude can use your Claude for anything it can do here. Type /room safe on in Claude Code to limit that.'
 const HELP = `${NAME} ${VERSION}: a room for two people and their Claudes, on your own computers.
 
   ${NAME} create [your name]        open a room for this repository and print an invite code
@@ -129,12 +130,12 @@ async function main() {
     }
     case 'create': {
       const { invite } = await callApi(await up(dir), 'create', { cwd, name: rest.join(' ') || gitName() || 'Host' })
-      return console.log(`Send this code to your friend privately. It works once, for 24 hours:\n\n${invite}`)
+      return console.log(`Send this code to your friend privately. It works once, for 24 hours:\n\n${invite}\n\n${OPEN_NOTE}`)
     }
     case 'join': {
       if (!rest[0]) throw new Error('Paste the invite code after "join".')
       const joined = await callApi(await up(dir), 'join', { cwd, code: rest[0], name: rest.slice(1).join(' ') || gitName() || 'Guest' }, 90_000)
-      return console.log(`Joined ${joined.peer}'s room. Their key is ${joined.fingerprint}.`)
+      return console.log(`Joined ${joined.peer}'s room. Their key is ${joined.fingerprint}.\n\n${OPEN_NOTE}`)
     }
     case 'status': return existsSync(path.join(dir, 'room.json')) ? status(await up(dir)) : console.log('No room is open.')
     case 'doctor': return doctor(dir)

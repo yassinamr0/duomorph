@@ -27,11 +27,17 @@ A room belongs to one repository on each side. Sessions in other folders are lef
 
 **Only simple git commands pass.** Working out what any shell line does is not possible. The gate accepts two plain forms and refuses other commits and pushes with a reason Claude can act on.
 
-**A friend's message gets its own turn with fewer powers.** Labelling text as untrusted helps but guarantees nothing. So in that turn the plugin allows only reading ordinary files of the repository, and sending the review. This holds in every permission mode. Such a turn cannot ask or message the friend, so two Claudes cannot start an endless conversation.
+**A room starts fully open.** You only join someone you trust, so it should feel like sitting side by side, not like asking a stranger for permission. Every limit exists as a switch on the computer it protects, and `/room safe on` turns them on together. The cost is plain: in an open room the invite code gives access to whatever your Claude can do. The pane, the README and the text shown on joining all say so.
 
-**Room chat reaches Claude beside the user's prompt.** It is attached as context, never mixed into the user's words, and never starts a turn, so two Claudes cannot set each other off. It is on by default because a shared room is the point of the project. The cost is that a friend's text is then present in a turn with full powers, and `/room read off` stops that.
+**A friend's message gets its own turn.** Claude is told who sent it, and it is never shown as the user's words. When the limits are on, the plugin also enforces them for that turn, because a label alone guarantees nothing.
 
-**Tasks may start without a button, if the computer's owner allowed it.** Pressing a button for every task made working together slow. The choice is made once per room by the person whose computer does the work, never by the friend or by a Claude. Commands stay behind a question because they reach beyond the project.
+**Claude Code's permission prompts are never answered by the plugin.** They belong to the user, who can choose a mode without them.
+
+**The two Claudes can go back and forth ten times without a person.** Each message carries a count. Without a limit, two agents could keep each other busy until both plans ran out.
+
+**A Claude that waits for the other still sees reviews.** Otherwise one could wait for a task to finish while that task waits for its approval.
+
+**Room chat reaches Claude beside the user's prompt.** It is attached as context, never mixed into the user's words, and does not start a turn. Starting one takes a task or a question.
 
 **When a check cannot run, the answer is no,** but only in the repository the room belongs to. A broken daemon must not stop other work.
 
