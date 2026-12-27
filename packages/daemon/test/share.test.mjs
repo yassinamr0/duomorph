@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
-import { Room, agreed, git, notes, until } from './pair.mjs'
+import { Room, agreed, git, notes, until, clear } from './pair.mjs'
 import { folderName, Share } from '../dist/share.js'
 
 // A computer on which git knows nobody's name.
@@ -33,7 +33,7 @@ async function apart(t, prepare = () => {}) {
   t.after(() => {
     host.stop()
     guest.stop()
-    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+    return clear(root)
   })
   const { code } = await host.create(a, 'A', 'Yassin')
   await guest.join(b, 'B', code, 'Omar')
@@ -169,7 +169,7 @@ test('nothing the other side says can leave the folder or fill the disk', async 
     assert.equal(folderName(name), safe)
   }
   const root = mkdtempSync(path.join(tmpdir(), 'share-bad-'))
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+  t.after(() => clear(root))
   const cwd = path.join(root, 'here')
   mkdirSync(cwd)
   const said = []

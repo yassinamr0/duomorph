@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { cp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { after } from 'node:test'
 import { promisify } from 'node:util'
@@ -13,6 +14,9 @@ await new Promise(resolve => relay.once('listening', resolve))
 after(() => (relay.close(), relay.closeAllConnections()))
 process.env.ROOM_RELAY = `127.0.0.1:${relay.address().port}`
 export const { Room } = await import('../dist/room.js')
+
+/** Windows keeps a folder while git still runs in it. This waits without holding up the room that is finishing. */
+export const clear = root => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
 
 const run = promisify(execFile)
 export const git = async (cwd, ...args) => (await run('git', ['-C', cwd, ...args])).stdout.trim()
@@ -26,7 +30,7 @@ export const until = async (what, check) => {
 
 // Made once and copied, as git is slow to start.
 const template = mkdtempSync(path.join(tmpdir(), 'room-template-'))
-after(() => rmSync(template, { recursive: true, force: true, maxRetries: 5 }))
+after(() => clear(template))
 await git(template, 'init', '-q', '--bare', '-b', 'main', 'origin.git')
 for (const name of ['yassin', 'omar']) {
   await git(template, 'clone', '-q', 'origin.git', name)
@@ -66,7 +70,7 @@ export async function pair(t, { approvalMs, blipMs, closedMs, isOpen = false } =
   const rooms = [host, guest]
   t.after(() => {
     for (const room of rooms) room.stop()
-    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+    return clear(root)
   })
   return { root, a, b, host, guest, rooms, dirs, code, look }
 }

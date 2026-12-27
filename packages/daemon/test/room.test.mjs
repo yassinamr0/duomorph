@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
-import { Room, git, until, pair, stage, feed, notes, review, COMMIT, refused } from './pair.mjs'
+import { Room, git, until, pair, stage, feed, notes, review, COMMIT, refused, clear } from './pair.mjs'
 
 // Each test has its own folders and ports, so they can run side by side.
 describe('two people in a room', { concurrency: 5 }, () => {
@@ -54,7 +54,7 @@ test('it works in folders without git, and in either order', async t => {
   writeFileSync(path.join(root, '.git'), 'gitdir: nowhere')
   const host = new Room(path.join(root, 'a'))
   const guest = new Room(path.join(root, 'b'))
-  t.after(() => (host.stop(), guest.stop(), rmSync(root, { recursive: true, force: true, maxRetries: 5 })))
+  t.after(() => (host.stop(), guest.stop(), clear(root)))
   const { code } = await host.create(root, 'A', 'Yassin')
   assert.deepEqual(await host.create(root, 'A', 'Yas'), { code, name: 'Yas' }, 'asking again gives the same code, and can change the name')
   await host.create(root, 'A', 'Yassin')
