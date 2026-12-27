@@ -1,185 +1,199 @@
-import { connect, createServer, type Server, type Socket } from 'node:net'
-import { networkInterfaces } from 'node:os'
 import {
-  createMessage, guestAuth, guestHello, hostHello, hostVerify, readMessage,
-  type Channel, type Identity, type Message, type MessageType, type Payloads,
+  guestAuth, guestHello, hostHello, hostRefusal, hostVerify, readMessage,
+  type Channel, type Identity, type Message,
 } from '@yassinamr0/duomorph-protocol'
 
-const MAX_FRAME = 1 << 20
-const HANDSHAKE_MS = 5000
-const CONNECT_MS = 4000
-const PING_MS = 10_000
+const HANDSHAKE_MS = 10_000
+/** The relay answers these itself. They keep the connection open and notice when it has died. */
+const PING_MS = 30_000
+const FIRST_RETRY_MS = 500
+const LAST_RETRY_MS = 15_000
 
-/** Same Wi-Fi, Tailscale (100.64/10) and this computer. Never the open internet. */
-export function isPrivateAddress(address: string): boolean {
-  const [a, b] = address.replace(/^::ffff:/, '').split('.').map(Number) as [number, number]
-  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) ||
-    (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
+/** Encryption does not depend on the relay, so one on this computer or this network may do without HTTPS. */
+const isNearby = (host: string) =>
+  /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(host)
+export const relayUrl = (relay: string, kind: 'ws' | 'http') => `${kind}${isNearby(relay) ? '' : 's'}://${relay}`
+
+export async function isRelay(relay: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${relayUrl(relay, 'http')}/`, { signal: AbortSignal.timeout(8000) })
+    return response.ok && (await response.text()).startsWith('DuoMorph relay')
+  } catch {
+    return false
+  }
 }
 
-export function localAddresses(): string[] {
-  const only = process.env.ROOM_LISTEN_HOST
-  if (only) return [only]
-  const found = Object.values(networkInterfaces()).flat()
-    .flatMap(i => i && i.family === 'IPv4' && !i.internal && isPrivateAddress(i.address) ? [i.address] : [])
-  const rank = (address: string) => address.startsWith('100.') ? 0 : 1
-  return found.sort((x, y) => rank(x) - rank(y)).slice(0, 16)
+export type Link = { peerKey: string; peerName: string; post(bytes: Buffer): void }
+export type LinkEvents = {
+  up(link: Link): void
+  message(link: Link, message: Message): void
+  down(link: Link): void
+  /** `waiting`: the relay answers, and the other side is not there. `refused` has the reason. */
+  trouble(kind: 'no relay' | 'waiting' | 'refused', reason?: string): void
+}
+export type Place = {
+  relay: string
+  room: string
+  role: 'host' | 'guest'
+  name(): string
+  token: string
+  /** Read afresh for every attempt. `token` is null once the code may no longer be used. */
+  allow(): { pinnedKey?: string; token?: string }
 }
 
-/** The addresses that answer at all, tried together: an invite often lists some that lead nowhere. */
-export async function reachable(addresses: { host: string; port: number }[]): Promise<{ host: string; port: number }[]> {
-  const answers = await Promise.all(addresses.map(address => new Promise<boolean>(resolve => {
-    const socket = connect(address)
-    const done = (ok: boolean) => {
-      clearTimeout(timer)
-      socket.destroy()
-      resolve(ok)
-    }
-    const timer = setTimeout(() => done(false), CONNECT_MS)
-    socket.once('connect', () => done(true)).once('error', () => done(false))
-  })))
-  return addresses.filter((_, i) => answers[i])
-}
-
-/** Length-prefixed frames, read one at a time, with a hard size limit. */
-function frames(socket: Socket) {
-  let buffer = Buffer.alloc(0)
+/** The binary messages of one connection: read one at a time during the handshake, and as they come after it. */
+function inbox() {
   const ready: Buffer[] = []
   let waiting: { resolve(b: Buffer): void; reject(e: Error): void } | null = null
   let failure: Error | null = null
-  const fail = (error: Error) => {
-    failure ??= error
-    waiting?.reject(failure)
-    waiting = null
-    socket.destroy()
-  }
-  socket.on('data', chunk => {
-    buffer = Buffer.concat([buffer, chunk])
-    while (buffer.length >= 4) {
-      const size = buffer.readUInt32BE(0)
-      if (size > MAX_FRAME || ready.length > 256) return fail(new Error('too much data'))
-      if (buffer.length < 4 + size) break
-      const frame = buffer.subarray(4, 4 + size)
-      buffer = buffer.subarray(4 + size)
-      if (waiting) {
-        waiting.resolve(frame)
-        waiting = null
-      } else ready.push(frame)
-    }
-  })
-  socket.on('error', fail)
-  socket.on('close', () => fail(new Error('connection closed')))
+  let take: ((data: Buffer) => void) | null = null
   return {
+    push(data: Buffer) {
+      if (take) return take(data)
+      if (waiting) waiting.resolve(data)
+      else if (ready.length < 1000) ready.push(data)
+      waiting = null
+    },
+    fail(error: Error) {
+      failure ??= error
+      waiting?.reject(failure)
+      waiting = null
+    },
+    /** At once, since the last message can be followed directly by the end of the connection. */
+    flow(handler: (data: Buffer) => void) {
+      take = handler
+      for (const data of ready.splice(0)) handler(data)
+    },
     next: () => new Promise<Buffer>((resolve, reject) => {
-      const frame = ready.shift()
-      if (frame) resolve(frame)
+      const data = ready.shift()
+      if (data) resolve(data)
       else if (failure) reject(failure)
       else waiting = { resolve, reject }
     }),
-    send(data: Buffer) {
-      const head = Buffer.alloc(4)
-      head.writeUInt32BE(data.length)
-      socket.write(Buffer.concat([head, data]))
-    },
   }
 }
 
-export type Link = {
-  peerKey: string
-  peerName: string
-  send<T extends MessageType>(type: T, payload: Payloads[T]): Message<T>
-  close(): void
-}
-export type LinkEvents = { up(link: Link): void; message(link: Link, message: Message): void; down(link: Link): void }
+type Meeting = { channel: Channel; peerKey: string; peerName: string }
 
-function run(
-  socket: Socket, io: ReturnType<typeof frames>, channel: Channel, identity: Identity, room: string,
-  peerKey: string, peerName: string, events: LinkEvents,
-): void {
-  const link: Link = {
-    peerKey, peerName,
-    send(type, payload) {
-      const { message, bytes } = createMessage(identity, room, type, payload)
-      io.send(channel.seal(bytes))
-      return message
-    },
-    close: () => void socket.end(),
-  }
-  socket.setTimeout(PING_MS * 3, () => socket.destroy())
-  const pinger = setInterval(() => link.send('ping', {}), PING_MS)
-  void (async () => {
-    try {
-      events.up(link)
-      for (;;) {
-        const message = readMessage(channel.open(await io.next()), { from: peerKey, room })
-        if (message && message.type !== 'ping') events.message(link, message)
-      }
-    } catch {
-      // A closed socket, a frame that does not open and a bad signature all end the connection.
-    } finally {
-      clearInterval(pinger)
-      socket.destroy()
-      events.down(link)
-    }
-  })()
-}
-
-export type HostRules = {
-  room: string
-  name(): string
-  allow(): { pinnedKey?: string; token?: string }
-  accepted(key: string, name: string): void
-}
-
-export function listen(identity: Identity, rules: HostRules, port: number, events: LinkEvents): Promise<Server> {
-  let pending = 0
-  const server = createServer(socket => {
-    if (!isPrivateAddress(socket.remoteAddress ?? '') || pending >= 8) return void socket.destroy()
-    pending++
-    const timer = setTimeout(() => socket.destroy(), HANDSHAKE_MS)
-    const io = frames(socket)
-    void (async () => {
-      try {
-        const step = hostHello(identity, rules.room, await io.next())
-        io.send(step.hello)
-        const { name } = hostVerify(step, await io.next(), rules.allow())
-        rules.accepted(step.guestKey, name)
-        io.send(step.channel.seal(Buffer.from(JSON.stringify({ ok: true, name: rules.name() }))))
-        run(socket, io, step.channel, identity, rules.room, step.guestKey, name, events)
-      } catch {
-        socket.destroy()
-      } finally {
-        clearTimeout(timer)
-        pending--
-      }
-    })()
-  })
-  return new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, process.env.ROOM_LISTEN_HOST ?? '0.0.0.0', () => resolve(server))
-  })
-}
-
-export async function dial(
-  identity: Identity,
-  to: { room: string; hostKey: string; address: { host: string; port: number }; name: string; token?: string },
-  events: LinkEvents,
-): Promise<void> {
-  const socket = connect(to.address)
-  const io = frames(socket)
-  const timer = setTimeout(() => socket.destroy(), HANDSHAKE_MS)
+async function asHost(identity: Identity, place: Place, next: () => Promise<Buffer>, send: (b: Buffer) => void): Promise<Meeting> {
+  let step
   try {
-    const start = guestHello(identity, to.room, to.hostKey)
-    io.send(start.hello)
-    const { channel, auth } = guestAuth(identity, start, await io.next(), to.name, to.token)
-    io.send(auth)
-    const reply = JSON.parse(channel.open(await io.next()).toString())
-    if (reply?.ok !== true || typeof reply.name !== 'string') throw new Error('the host refused')
-    run(socket, io, channel, identity, to.room, to.hostKey, reply.name, events)
+    step = hostHello(identity, place.room, place.token, await next())
   } catch (error) {
-    socket.destroy()
+    send(hostRefusal(error as Error))
     throw error
-  } finally {
-    clearTimeout(timer)
+  }
+  send(step.hello)
+  const reply = (value: unknown) => send(step.channel.seal(Buffer.from(JSON.stringify(value))))
+  try {
+    const { name } = hostVerify(step, await next(), place.allow())
+    reply({ ok: true, name: place.name() })
+    return { channel: step.channel, peerKey: step.guestKey, peerName: name }
+  } catch (error) {
+    reply({ ok: false, reason: (error as Error).message })
+    throw error
+  }
+}
+
+async function asGuest(identity: Identity, place: Place, next: () => Promise<Buffer>, send: (b: Buffer) => void): Promise<Meeting> {
+  const start = guestHello(identity, place.room)
+  send(start.hello)
+  const { channel, auth, hostKey } = guestAuth(identity, start, await next(), place.name(), {
+    token: place.token, pinnedKey: place.allow().pinnedKey,
+  })
+  send(auth)
+  const reply = JSON.parse(channel.open(await next()).toString())
+  if (reply?.ok !== true || typeof reply.name !== 'string') throw new Error(typeof reply?.reason === 'string' ? reply.reason : 'Your friend’s side refused.')
+  return { channel, peerKey: hostKey, peerName: reply.name }
+}
+
+/** Keeps this side at the meeting place on the relay until closed, and starts over whenever anything goes wrong. */
+export function meet(identity: Identity, place: Place, events: LinkEvents): { close(): void } {
+  let isClosed = false
+  let retry: NodeJS.Timeout | undefined
+  let failures = 0
+  let drop = () => {}
+
+  const open = () => {
+    const ws = new WebSocket(`${relayUrl(place.relay, 'ws')}/v2/${place.room}/${place.role}`)
+    ws.binaryType = 'arraybuffer'
+    const box = inbox()
+    let link: Link | null = null
+    let isDone = false
+    let heardAt = Date.now()
+    let handshake: NodeJS.Timeout | undefined
+
+    const finish = () => {
+      if (isDone) return
+      isDone = true
+      clearInterval(pinger)
+      clearTimeout(handshake)
+      box.fail(new Error('the connection closed'))
+      ws.close()
+      if (link) events.down(link)
+      if (isClosed) return
+      const wait = Math.min(LAST_RETRY_MS, FIRST_RETRY_MS * 2 ** failures++)
+      retry = setTimeout(open, wait * (0.75 + Math.random() / 2))
+    }
+    const pinger = setInterval(() => {
+      if (Date.now() - heardAt > PING_MS * 2.5) finish()
+      else if (ws.readyState === WebSocket.OPEN) ws.send('ping')
+    }, PING_MS)
+    drop = finish
+
+    const send = (data: Buffer) => {
+      if (!isDone) ws.send(new Uint8Array(data))
+    }
+    const talk = async () => {
+      handshake = setTimeout(finish, HANDSHAKE_MS)
+      let met: Meeting
+      try {
+        met = await (place.role === 'host' ? asHost : asGuest)(identity, place, box.next, send)
+      } catch (error) {
+        // Only what was really said counts as a refusal, not a connection that was cut.
+        if (!isDone) events.trouble('refused', (error as Error).message)
+        // The other side still has to read why.
+        setTimeout(finish, 300)
+        return
+      }
+      clearTimeout(handshake)
+      if (isDone) return
+      const { channel, peerKey, peerName } = met
+      failures = 0
+      const up: Link = { peerKey, peerName, post: bytes => send(channel.seal(bytes)) }
+      link = up
+      events.up(up)
+      box.flow(data => {
+        if (isDone) return
+        try {
+          const message = readMessage(channel.open(data), { from: peerKey, room: place.room })
+          if (message) events.message(up, message)
+        } catch {
+          // A message that does not open or has a bad signature: start over with new keys.
+          finish()
+        }
+      })
+    }
+
+    ws.onopen = () => events.trouble('waiting')
+    ws.onmessage = ({ data }) => {
+      heardAt = Date.now()
+      if (data === 'ready') void talk()
+      else if (data === 'again') finish()
+      else if (typeof data !== 'string') box.push(Buffer.from(data as ArrayBuffer))
+    }
+    ws.onerror = () => {
+      if (ws.readyState !== WebSocket.OPEN && Date.now() - heardAt < 60_000 && !link && !isDone) events.trouble('no relay')
+      finish()
+    }
+    ws.onclose = finish
+  }
+  open()
+  return {
+    close() {
+      isClosed = true
+      clearTimeout(retry)
+      drop()
+    },
   }
 }

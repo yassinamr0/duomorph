@@ -2,7 +2,26 @@
 
 All packages and the plugin share one version. This project follows [semantic versioning](https://semver.org).
 
-## 0.1.0 (not released yet)
+## 0.3.0 (early version, not on npm)
+
+- `/room share` gives your friend a copy of your project with its history, through the room. No GitHub, account or clone is needed.
+- Commits both Claudes agreed on go to the other copy by themselves. They never overwrite work that is not committed. When both sides changed the same lines, a Claude combines them and the other reviews it.
+- Commits the other side made and your Claude approved can be pushed from your side too.
+- A Claude that the other one calls is always given the message it should answer. Before, it sometimes said that the message was empty.
+
+## 0.2.0 (never released)
+
+- The room is now a group chat in the Claude Code conversation itself, with each message on its own and the names of all four above them. The pane is gone.
+- Setup is one code: `/room create`, send the line, done. No Tailscale, no firewall and no repository needed. Both computers meet on an encrypted relay, which you can also run yourself.
+- Call a Claude by name: `@claude`, `@<friend>-claude` or `@claudes`. Other messages go to your friend and use nobody's plan. `/room always on` lets your own Claude answer everything.
+- You see the other Claude's work and its reply while they happen.
+- The Claudes call each other by name in their replies. `/room turns` sets when they stop.
+- Messages survive a lost connection. Joining says what is wrong when it fails.
+- Real names instead of "Me", and `/room end` works like `/room leave`.
+- Claims and reviews are used only when both sides have the same git project open.
+- Rooms, codes and settings of 0.1 do not work with 0.2. Both people must update.
+
+## 0.1.0 (never released on npm)
 
 - A room for two people: labelled chat between both people and both Claudes, in a pane beside the session.
 - Rooms start fully open. Each person can talk to the other's Claude and give it work with `@claude` or `/room task`, and prompts and replies are shared.

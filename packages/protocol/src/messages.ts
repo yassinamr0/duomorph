@@ -1,21 +1,34 @@
 import { randomUUID } from 'node:crypto'
 import { sign, verify, type Identity } from './crypto.js'
 
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 /** Larger diffs are refused, never cut: a reviewer must see everything they approve. */
 export const MAX_DIFF_BYTES = 200 * 1024
 export const MAX_TEXT = 20_000
+/** A project travels in pieces of this size. In a message they stay under the megabyte a relay passes on. */
+export const PACK_PIECE = 512 * 1024
 
 export type Claim = { path: string; owner: string; ttlMs: number }
 
 export type Payloads = {
-  chat: { author: 'human' | 'claude'; text: string }
-  /** `hops` counts how many agents in a row passed this on without a person. */
-  ask: { text: string; hops?: number }
-  answer: { askId: string; text: string }
-  /** Work one person gives the other's agent. The receiving side decides whether it runs. */
-  task: { text: string; author?: 'human' | 'claude'; hops?: number }
-  'task.result': { taskId: string; text: string }
+  /**
+   * Something a person or a Claude said. `ask` wants the other side's Claude to answer. `hops` counts how many times
+   * in a row the Claudes passed this on without a person, and `ended` says the sender's side stopped it there.
+   * With `turn` it closes the live messages of that turn, and is the text to keep.
+   */
+  chat: { author: 'human' | 'claude'; text: string; ask?: boolean; hops?: number; turn?: string; ended?: boolean }
+  /** What a Claude is doing right now. Nothing is lost when one goes missing. */
+  live: { turn: string; part: 'doing' | 'text'; text: string }
+  /** Hashes that say which project this side has open, so both know whether it is the same one, and the commit it is at. */
+  project: { ids: string[]; head?: string }
+  /** Commits of a project, as a git bundle the other side can ask for. With size 0 it only says where this side is. `isPart` needs earlier ones. */
+  'pack.offer': { id: string; name: string; branch: string; head: string; ids: string[]; size: number; hash: string; isPart: boolean }
+  'pack.want': { id: string; at: number }
+  'pack.data': { id: string; at: number; data: string }
+  /** `part`: what the pack builds on is missing here. `held`: the person has to allow it first. `off`: they do not want it. */
+  'pack.result': { id: string; status: 'ok' | 'held' | 'part' | 'off' | 'no'; reason: string }
+  /** `chat`, `propose` and `review` are sent again after a lost connection until this comes back. */
+  ack: { id: string }
   'claim.request': { paths: string[] }
   'claim.result': { requestId: string; ok: boolean; reason: string }
   'claim.release': { paths: string[] }
@@ -35,15 +48,16 @@ export type Payloads = {
   }
   review: { proposalId: string; approve: boolean; reason: string; head: string; diffHash: string }
   bye: Record<string, never>
-  ping: Record<string, never>
 }
 export type MessageType = keyof Payloads
 export type Message<T extends MessageType = MessageType> = {
-  [K in T]: { v: 1; room: string; id: string; from: string; at: number; type: K; payload: Payloads[K] }
+  [K in T]: { v: 2; room: string; id: string; from: string; at: number; type: K; payload: Payloads[K] }
 }[T]
 
 type Check = (v: unknown) => boolean
 const text = (max: number, min = 0): Check => v => typeof v === 'string' && v.length <= max && v.length >= min
+const maybe = (check: Check): Check => v => v === undefined || check(v)
+const count: Check = v => Number.isSafeInteger(v) && (v as number) >= 0
 const bool: Check = v => typeof v === 'boolean'
 const ttl: Check = v => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= 86_400_000
 const oneOf = (...values: string[]): Check => v => values.includes(v as string)
@@ -60,11 +74,18 @@ const hash = text(64, 64)
 const empty = object({})
 
 const CHECKS: { [K in MessageType]: Check } = {
-  chat: object({ author: oneOf('human', 'claude'), text: text(MAX_TEXT, 1) }),
-  ask: object({ text: text(MAX_TEXT, 1) }),
-  answer: object({ askId: id, text: text(MAX_TEXT) }),
-  task: object({ text: text(MAX_TEXT, 1) }),
-  'task.result': object({ taskId: id, text: text(MAX_TEXT) }),
+  chat: object({
+    author: oneOf('human', 'claude'), text: text(MAX_TEXT), ask: maybe(bool), hops: maybe(count), turn: maybe(id), ended: maybe(bool),
+  }),
+  live: object({ turn: id, part: oneOf('doing', 'text'), text: text(MAX_TEXT) }),
+  project: object({ ids: listOf(hash, 20), head: maybe(text(64)) }),
+  'pack.offer': object({
+    id, name: text(100, 1), branch: text(250, 1), head: text(64, 40), ids: listOf(hash, 20), size: count, hash, isPart: bool,
+  }),
+  'pack.want': object({ id, at: count }),
+  'pack.data': object({ id, at: count, data: text(Math.ceil(PACK_PIECE * 4 / 3) + 8) }),
+  'pack.result': object({ id, status: oneOf('ok', 'held', 'part', 'off', 'no'), reason }),
+  ack: object({ id }),
   'claim.request': object({ paths }),
   'claim.result': result,
   'claim.release': object({ paths }),
@@ -81,7 +102,6 @@ const CHECKS: { [K in MessageType]: Check } = {
   }),
   review: object({ proposalId: id, approve: bool, reason, head: text(64, 1), diffHash: hash }),
   bye: empty,
-  ping: empty,
 }
 
 export function createMessage<T extends MessageType>(
@@ -108,6 +128,9 @@ export function readMessage(bytes: Buffer, expected: { from: string; room: strin
   if (!CHECKS[message.type as MessageType](message.payload)) throw new Error(`invalid ${message.type} message`)
   return message as Message
 }
+
+/** Words from the other side that are shown as they are: control and direction characters could disguise them. */
+export const cleanText = (text: string): string => text.replace(/(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '')
 
 /** Names come from the other person: strip control and direction characters, and bound the length. */
 export const cleanName = (name: string): string =>

@@ -7,29 +7,44 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 export const UNBORN = 'unborn'
 
 /** Raw bytes out, no shell in, and no GIT_* variable that could point it at another repository. */
-export function git(cwd: string, ...args: string[]): Promise<Buffer> {
+export const git = (cwd: string, ...args: string[]) => run(20_000, cwd, args)
+/** For what moves a whole project. */
+export const gitSlow = (cwd: string, ...args: string[]) => run(10 * 60_000, cwd, args)
+function run(timeout: number, cwd: string, args: string[]): Promise<Buffer> {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_')))
   return new Promise((resolve, reject) => {
     execFile('git', ['-C', cwd, ...args],
-      { encoding: 'buffer', maxBuffer: 32 << 20, windowsHide: true, timeout: 20_000, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } },
+      { encoding: 'buffer', maxBuffer: 32 << 20, windowsHide: true, timeout, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } },
       (error, stdout, stderr) => error ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout))
   })
 }
-const line = async (cwd: string, ...args: string[]) => (await git(cwd, ...args)).toString().trim()
-const lines = async (cwd: string, ...args: string[]) => (await line(cwd, ...args)).split(/\r?\n/).filter(Boolean)
-const list = async (cwd: string, ...args: string[]) => (await git(cwd, ...args)).toString().split('\0').filter(Boolean)
+export const line = async (cwd: string, ...args: string[]) => (await git(cwd, ...args)).toString().trim()
+export const lines = async (cwd: string, ...args: string[]) => (await line(cwd, ...args)).split(/\r?\n/).filter(Boolean)
+export const list = async (cwd: string, ...args: string[]) => (await git(cwd, ...args)).toString().split('\0').filter(Boolean)
 
 export type Repo = { top: string; common: string }
 
 /** `common` is shared by every worktree of a clone, so a room covers them all. */
 export async function findRepo(cwd: string): Promise<Repo | null> {
   try {
-    const top = await line(cwd, 'rev-parse', '--show-toplevel')
-    const common = await line(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-    return { top: realpathSync.native(top), common: realpathSync.native(common) }
+    const [top, common] = await lines(cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir')
+    return { top: realpathSync.native(top!), common: realpathSync.native(common!) }
   } catch {
     return null
   }
+}
+
+/** What makes two clones the same project: where the history began, or where it is pushed. Hashed, since an address can be private. */
+export async function projectIds(top: string): Promise<string[]> {
+  const [roots, urls] = await Promise.all([
+    lines(top, 'rev-list', '--max-parents=0', 'HEAD').catch(() => []),
+    lines(top, 'config', '--get-regexp', String.raw`^remote\..*\.url$`).catch(() => []),
+  ])
+  const places = urls.flatMap(l => {
+    const place = /^\S+\s+(?:\w+:\/\/)?(?:[^@/]*@)?([^/:]+\.[^/:]+)(?::\d+)?[/:](.+?)(?:\.git)?\/?$/.exec(l)
+    return place ? [`${place[1]}/${place[2]}`.toLowerCase()] : []
+  })
+  return [...roots.slice(0, 10), ...places.slice(0, 10)].map(id => sha256(`duomorph/project\0${id}`).toString('hex'))
 }
 
 const DIFF = ['-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', 'diff', '--binary', '--full-index',
@@ -37,13 +52,26 @@ const DIFF = ['-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', 'd
 
 export type Change = { head: string; diff: Buffer; diffHash: string; files: string[] }
 
-async function change(top: string, head: string, range: string[]): Promise<Change> {
+export async function change(top: string, head: string, range: string[]): Promise<Change> {
   const diff = await git(top, ...DIFF, ...range)
   const files = await list(top, 'diff', '--name-only', '-z', '--no-renames', ...range)
   return { head, diff, diffHash: sha256(diff).toString('hex'), files }
 }
 
 export const headOf = (top: string) => line(top, 'rev-parse', '--verify', 'HEAD').catch(() => UNBORN)
+export const commitAt = (top: string, ref: string) => line(top, 'rev-parse', '--verify', '-q', `${ref}^{commit}`).catch(() => null)
+export const exists = (top: string, commit: string) => git(top, 'cat-file', '-e', `${commit}^{commit}`).then(() => true, () => false)
+export const isAncestor = (top: string, old: string, young: string) => git(top, 'merge-base', '--is-ancestor', old, young).then(() => true, () => false)
+export const parentsOf = async (top: string, commit: string) => (await line(top, 'rev-list', '--parents', '-n', '1', commit)).split(' ').slice(1)
+/** What git makes of two commits without touching a file, and where they clash. A git before 2.38 cannot say, which counts as a clash. */
+export async function mergeOf(top: string, a: string, b: string): Promise<{ isClean: boolean; tree: string; files: string[] }> {
+  try {
+    return { isClean: true, tree: (await lines(top, 'merge-tree', '--write-tree', '--no-messages', a, b))[0]!, files: [] }
+  } catch {
+    const both = await Promise.all([[b, a], [a, b]].map(([x, y]) => list(top, 'diff', '--name-only', '--no-renames', '-z', `${x}...${y}`)))
+    return { isClean: false, tree: '', files: both[0]!.filter(f => both[1]!.includes(f)) }
+  }
+}
 export const branchOf = (top: string) => line(top, 'symbolic-ref', '--short', 'HEAD').catch(() => '')
 
 export async function stagedChange(top: string): Promise<Change> {
@@ -57,10 +85,10 @@ export async function editedSinceStaged(top: string, files: string[]): Promise<s
   return files.filter(f => edited.has(f))
 }
 
-/** What HEAD's commit changed, or null for a merge, which has no single change. */
+/** What HEAD's commit changed. For a merge that is what it brought to the branch it was made on, as its reviewer saw it. */
 export async function lastCommit(top: string): Promise<{ parent: string; diffHash: string; oid: string } | null> {
   const [oid, ...parents] = (await line(top, 'rev-list', '--parents', '-n', '1', 'HEAD')).split(' ')
-  if (!oid || parents.length > 1) return null
+  if (!oid) return null
   const { diffHash } = await change(top, oid, [parents[0] ?? EMPTY_TREE, oid])
   return { parent: parents[0] ?? UNBORN, diffHash, oid }
 }

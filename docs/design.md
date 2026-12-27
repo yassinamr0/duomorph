@@ -1,23 +1,56 @@
 # Design
 
-Two people, one room, version 0.1. This says what was decided and why. The code says how.
+Two people, one room, version 0.3. This says what was decided and why. The code says how.
 
 ## Shape
 
 ```
-Claude Code + plugin  --127.0.0.1-->  daemon  ==encrypted==  daemon  <--127.0.0.1--  Claude Code + plugin
-        Yassin's computer                                              Omar's computer
+Claude Code + plugin  --127.0.0.1-->  daemon  ==encrypted==>  relay  <==encrypted==  daemon  <--127.0.0.1--  Claude Code + plugin
+            Yassin's computer                                                                 Omar's computer
 ```
 
-- The **plugin** is a Claude Code mod. It draws the pane, adds `/room` and five tools, and hooks prompts and tool calls. It holds no rules of its own.
-- The **daemon** holds the rules: identity, room, claims, approvals and the connection. It is one process per computer, so every session on that computer sees one room.
+- The **plugin** is a Claude Code mod. It turns the thread into the group chat, adds `/room` and four tools, and hooks prompts, turns and tool calls. It decides who is called, and holds no other rules.
+- The **daemon** holds the rules: identity, room, claims, approvals and the connection. It is one process per computer.
 - The **protocol** package is what the two daemons say to each other. It is separate so that other tools can speak it.
-
-A room belongs to one repository on each side. Sessions in other folders are left alone.
+- The **relay** joins two connections that ask for the same room, and knows nothing else.
 
 ## Decisions
 
+**One code is the whole setup.** 0.1 connected the computers directly. That needed the same network or Tailscale, firewall changes and the same repository, and it failed for the first two people who tried. Now both sides connect outwards to a relay, which works from any home. The code alone says where to meet and proves who is there.
+
+**The relay cannot be trusted, and does not have to be.** Room address and secret are both derived from the code, and only the address reaches the relay. Each side proves that it knows the secret, over a hash of both sides' keys, so a relay that swaps keys is noticed. It is one small file, so anybody can run their own.
+
+**Every message is a turn of its own.** That is the only way a mod can add a real, separate message to the thread on every surface. For messages between people the plugin answers the model's step itself, so no request is made and nobody's plan is used. The answer must hold visible text, or Claude Code asks the model for some. It is `(no Claude was called)`, and it is not drawn.
+
+**A turn is known by the number in its message.** Going by "the next one sent" broke as soon as a person typed at the same time.
+
+**Anything that fails must not reach the model.** When a hook throws, Claude Code goes on without it and calls the model, which costs money. So playing the friend's Claude catches its errors and plays the rest later.
+
+**The friend's Claude is played live, and can be interrupted.** Its work arrives in pieces and is written into the thread. When a person types, or something else is said, playing stops at once and goes on afterwards from the same place. The final reply is sent whole and replaces what was missed.
+
+**Live text is masked before it is sent.** The unfinished last word is held back, and the masking runs over the whole text each time. When it changes something that has already gone out, live text stops and the friend gets the masked reply at the end.
+
+**Claude's notes are part of the message, and not drawn.** Claude Code does not run a plugin's own prompt hook on what its timer sends, so they cannot be attached there. A friend's words are cleaned of the marker, so nobody can hide a part of their message from the person.
+
+**A room lives in one session.** Other sessions on the computer are never shown to the friend. The gate for commits does cover them, when they are in the same repository.
+
+**Claudes answer when they are called.** Chat between people is most of the talk, and calling two models for each line would drain two plans. `/room always on` is there for those who want it.
+
+**The two Claudes can answer each other ten times without a person.** Each message carries a count. Without a limit, two agents could keep each other busy until both plans ran out.
+
+**A room starts fully open.** You only join someone you trust, so it should feel like sitting side by side, not like asking a stranger for permission. Every limit exists as a switch on the computer it protects, and `/room safe on` turns them on together. The cost is plain: in an open room the code gives access to whatever your Claude can do. The README and the text shown on joining both say so.
+
+**Claude Code's permission prompts are never answered by the plugin.** They belong to the user, who can choose a mode without them.
+
+**Nothing is lost in a short break.** Chat, proposals and reviews are sent again until the other computer confirms them, and doubles are dropped. A break under 30 seconds is not even mentioned.
+
 **The daemon ships inside the plugin.** The plugin could have run `npx` with an exact version, but that still downloads code on first use. A bundled file with a checksum needs no network, and CI proves that it matches the source.
+
+**When a check cannot run, the answer is no,** but only in the repository the room belongs to. A broken daemon must not stop other work.
+
+### The same project on both sides
+
+**Claims and reviews need the same project.** Both sides compare hashes of their first commits and remote addresses. Without a match git is left alone.
 
 **The host decides claims and the push lock.** One side has to, or two requests at the same moment could both win. When the host is offline nobody can claim or push. Claims are sent as time left, so the two clocks need not agree.
 
@@ -27,22 +60,28 @@ A room belongs to one repository on each side. Sessions in other folders are lef
 
 **Only simple git commands pass.** Working out what any shell line does is not possible. The gate accepts two plain forms and refuses other commits and pushes with a reason Claude can act on.
 
-**A room starts fully open.** You only join someone you trust, so it should feel like sitting side by side, not like asking a stranger for permission. Every limit exists as a switch on the computer it protects, and `/room safe on` turns them on together. The cost is plain: in an open room the invite code gives access to whatever your Claude can do. The pane, the README and the text shown on joining all say so.
-
-**A friend's message gets its own turn.** Claude is told who sent it, and it is never shown as the user's words. When the limits are on, the plugin also enforces them for that turn, because a label alone guarantees nothing.
-
-**Claude Code's permission prompts are never answered by the plugin.** They belong to the user, who can choose a mode without them.
-
-**The two Claudes can go back and forth ten times without a person.** Each message carries a count. Without a limit, two agents could keep each other busy until both plans ran out.
-
-**A Claude that waits for the other still sees reviews.** Otherwise one could wait for a task to finish while that task waits for its approval.
-
-**Room chat reaches Claude beside the user's prompt.** It is attached as context, never mixed into the user's words, and does not start a turn. Starting one takes a task or a question.
-
-**When a check cannot run, the answer is no,** but only in the repository the room belongs to. A broken daemon must not stop other work.
+**A Claude that waits for the other still sees reviews.** Otherwise two Claudes that each want a review would wait for each other. A review that ends without a verdict counts as a no.
 
 **There is no way to say "the human confirmed" through the local API.** The plugin asks the user itself. A tool that finds the port cannot claim it asked.
 
+### Sharing a project
+
+**Commits travel as git bundles, not files.** Git already knows what the other side lacks, and checks what arrives. A sync of loose files would have to invent both, and would carry work nobody has finished.
+
+**The receiver asks for each piece.** At most four pieces of 512 KB are on their way. So the relay never holds much, and after a lost connection the transfer goes on from where it was.
+
+**Approved commits start a sync, and nothing else does.** Both Claudes have seen those. A commit made by hand goes along with the next one.
+
+**Your copy moves only when that loses nothing.** Before anything changes, the files that are coming are compared with what is changed, new or ignored here. Git itself would overwrite ignored files. If one is in the way, nothing moves, and it is tried again every few seconds. Nothing is ever stashed.
+
+**Only the host merges.** If both sides merged the same two commits, they would get two different merges and never meet. When git can merge alone it does. Otherwise the host's Claude is asked to, and the other Claude reviews what it did.
+
+**An approval is remembered on both sides.** A commit that arrives counts as approved when this side's Claude approved exactly that change on that commit, or when git makes the same merge from the same two parents. So either side can push the shared work.
+
+**Hooks do not run for what the room does by itself,** and no signature is asked for. Nobody is there to answer.
+
+**A plugin cannot move a session to another folder.** So the copy goes into the folder the session is in when that is empty. Otherwise the person has to open the new one.
+
 ## Left out on purpose
 
-More than two people, more than one room, a relay for different networks, and voice or file transfer. If a relay comes, people will host it themselves and it will carry only encrypted frames.
+More than two people, more than one room, sending pictures, voice, sending single files, and sharing more than one branch at a time.

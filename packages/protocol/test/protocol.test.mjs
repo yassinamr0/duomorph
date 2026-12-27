@@ -2,46 +2,64 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
-  createIdentity, createMessage, createToken, decodeInvite, encodeInvite, guestAuth, guestHello,
-  hostHello, hostVerify, readMessage, cleanName,
+  createCode, createIdentity, createMessage, guestAuth, guestHello, readCode,
+  hostHello, hostRefusal, hostVerify, readMessage, cleanName,
 } from '../dist/index.js'
 
 const host = createIdentity()
 const guest = createIdentity()
 
-function shake({ token, hostToken = token, hostKey = host.publicKey, pinnedKey } = {}) {
-  const start = guestHello(guest, 'r', hostKey)
-  const step = hostHello(host, 'r', start.hello)
-  const { channel, auth } = guestAuth(guest, start, step.hello, 'Omar', token)
-  const verified = hostVerify(step, auth, { token: hostToken, pinnedKey })
-  return { guestChannel: channel, hostChannel: step.channel, verified }
+const tokenOf = () => readCode(createCode()).token
+const TOKEN = tokenOf()
+
+function shake({ token = TOKEN, hostToken = token, allowed = hostToken, guestKey, hostKey } = {}) {
+  const start = guestHello(guest, 'r')
+  const step = hostHello(host, 'r', hostToken, start.hello)
+  const { channel, auth, hostKey: met } = guestAuth(guest, start, step.hello, 'Omar', { token, pinnedKey: hostKey })
+  const verified = hostVerify(step, auth, { token: allowed, pinnedKey: guestKey })
+  return { guestChannel: channel, hostChannel: step.channel, verified, met }
 }
 
-test('an invite survives a round trip, and expires', () => {
-  const invite = { room: 'r', hostKey: host.publicKey, token: createToken(), addresses: [{ host: '10.0.0.2', port: 9 }], expiresAt: Date.now() + 1000 }
-  assert.deepEqual(decodeInvite(encodeInvite(invite)), invite)
-  assert.throws(() => decodeInvite(encodeInvite(invite), Date.now() + 2000), /expired/)
-  for (const bad of ['', 'room1_', 'room1_e30', 'hello', 'room1_bnVsbA']) assert.throws(() => decodeInvite(bad), /valid/)
+test('a code survives being typed badly, and a mistake is noticed', () => {
+  const code = createCode()
+  assert.match(code, /^duo-[0-9a-z]{28}$/)
+  const { room, token, relay } = readCode(code)
+  assert.match(room, /^[\w-]{43}$/)
+  assert.notEqual(room, token)
+  assert.equal(relay, null)
+  assert.deepEqual(readCode(`hey, type /room join ${code.toUpperCase().replace('DUO', 'duo').replace(/0/g, 'O').replace(/1/g, 'l')}\n`), readCode(code))
+  for (let i = 4; i < code.length; i++) assert.throws(() => readCode(code.slice(0, i) + (code[i] === 'x' ? 'y' : 'x') + code.slice(i + 1)), /not a complete/)
+  for (const bad of ['', 'duo-', code.slice(0, -1), code + 'a', 'hello']) assert.throws(() => readCode(bad), /not a complete/)
+  assert.throws(() => readCode('room1_abc'), /older version/)
+  const own = createCode('relay.example.com:8080')
+  assert.equal(readCode(own).relay, 'relay.example.com:8080')
+  assert.equal(new Set(Array.from({ length: 200 }, () => createCode())).size, 200)
 })
 
-test('a guest with the invite connects, and frames cannot be replayed or changed', () => {
-  const { guestChannel, hostChannel, verified } = shake({ token: createToken() })
-  assert.deepEqual(verified, { name: 'Omar', usedToken: true })
+test('both sides prove they have the code, and frames cannot be replayed or changed', () => {
+  const { guestChannel, hostChannel, verified, met } = shake()
+  assert.deepEqual([verified, met], [{ name: 'Omar' }, host.publicKey])
   const frame = guestChannel.seal(Buffer.from('hi'))
   assert.equal(hostChannel.open(frame).toString(), 'hi')
   assert.throws(() => hostChannel.open(frame))
-  const other = shake({ token: createToken() })
+  const other = shake()
   const changed = other.guestChannel.seal(Buffer.from('hi'))
   changed[0] ^= 1
   assert.throws(() => other.hostChannel.open(changed))
 })
 
-test('a wrong token, a missing token, a third person and a fake host are refused', () => {
-  assert.throws(() => shake({ token: createToken(), hostToken: createToken() }), /invite/)
-  assert.throws(() => shake({ hostToken: createToken() }), /invite/)
-  assert.throws(() => shake({ pinnedKey: createIdentity().publicKey }), /two people/)
-  assert.throws(() => shake({ token: createToken(), hostKey: createIdentity().publicKey }), /not who/)
-  assert.equal(shake({ pinnedKey: guest.publicKey }).verified.usedToken, false)
+test('a stranger on either side is refused, and the reason can be shown', () => {
+  assert.throws(() => shake({ hostToken: tokenOf() }), /Someone else answered/, 'a relay that plays the host')
+  assert.throws(() => shake({ allowed: tokenOf() }), /does not open/, 'a guest with another code')
+  assert.throws(() => shake({ allowed: null }), /expired/)
+  assert.throws(() => shake({ guestKey: createIdentity().publicKey }), /two people/)
+  assert.throws(() => shake({ hostKey: createIdentity().publicKey }), /Someone else answered/)
+  assert.doesNotThrow(() => shake({ guestKey: guest.publicKey, hostKey: host.publicKey }))
+  const start = guestHello(guest, 'r')
+  const old = Buffer.from(start.hello.toString().replace('"v":2', '"v":1'))
+  let refusal
+  try { hostHello(host, 'r', TOKEN, old) } catch (error) { refusal = hostRefusal(error) }
+  assert.throws(() => guestAuth(guest, start, refusal, 'Omar', { token: TOKEN }), /different versions/)
 })
 
 test('messages are signed, bound to a room, and validated', () => {
@@ -52,6 +70,8 @@ test('messages are signed, bound to a room, and validated', () => {
   assert.throws(() => readMessage(bytes, { ...expected, room: 'other' }), /another room/)
   assert.throws(() => readMessage(Buffer.from(bytes.toString().replace('hello', 'hullo')), expected), /signature/)
   assert.throws(() => createMessage(guest, 'r', 'chat', { author: 'robot', text: 'x' }), /invalid/)
+  assert.throws(() => createMessage(guest, 'r', 'chat', { author: 'human', text: 'x', hops: -1 }), /invalid/)
+  assert.throws(() => createMessage(guest, 'r', 'live', { turn: 't', part: 'other', text: 'x' }), /invalid/)
 })
 
 test('names cannot hide control or direction characters', () => {

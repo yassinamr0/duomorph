@@ -7,7 +7,7 @@
   "engines": { "node": ">=22.14" },
   "scripts": {
     "build": "tsc -b packages/protocol packages/daemon && node scripts/bundle.mjs",
-    "test": "npm run build && node --test \"packages/*/test/*.test.mjs\"",
+    "test": "npm run build && node --test \"packages/*/test/*.test.mjs\" \"relay/test/*.test.mjs\"",
     "test:plugin": "claude plugin validate --strict plugin && claude plugin test plugin",
     "check": "node scripts/check.mjs",
     "rename-project": "node scripts/rename.mjs"

@@ -11,7 +11,7 @@ body:
   - type: textarea
     attributes:
       label: Output of the doctor command
-      description: '`npx @yassinamr0/duomorph doctor`. Remove your network addresses. Never paste an invite code.'
+      description: '`npx @yassinamr0/duomorph doctor`. Never paste a room code.'
       render: text
   - type: input
     attributes: { label: Where do you use Claude Code?, placeholder: Terminal or desktop app, and its version }

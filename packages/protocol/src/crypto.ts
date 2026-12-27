@@ -28,7 +28,7 @@ export function createIdentity(): Identity {
 
 /** Every signature names what it is for, so one can never be reused as another. */
 const domained = (domain: string, data: Buffer) =>
-  Buffer.concat([Buffer.from(`agent-room/v1/${domain}\0`), data])
+  Buffer.concat([Buffer.from(`duomorph/v2/${domain}\0`), data])
 
 export function sign(identity: Identity, domain: string, data: Buffer): string {
   const key = createPrivateKey({ key: Buffer.from(identity.privateKey, 'base64url'), format: 'der', type: 'pkcs8' })
@@ -66,7 +66,7 @@ export function createChannel(
   own: KeyObject, peerPublic: string, transcript: Buffer, role: 'host' | 'guest',
 ): Channel {
   const shared = diffieHellman({ privateKey: own, publicKey: publicFrom(X_PREFIX, peerPublic) })
-  const derive = (info: string) => Buffer.from(hkdfSync('sha256', shared, transcript, `agent-room/v1/${info}`, 32))
+  const derive = (info: string) => Buffer.from(hkdfSync('sha256', shared, transcript, `duomorph/v2/${info}`, 32))
   const hostKey = derive('host-to-guest')
   const guestKey = derive('guest-to-host')
   const [sendKey, receiveKey] = role === 'host' ? [hostKey, guestKey] : [guestKey, hostKey]

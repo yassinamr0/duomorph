@@ -1,353 +1,164 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
-
-process.env.ROOM_LISTEN_HOST = '127.0.0.1'
-const { Room } = await import('../dist/room.js')
-const { decodeInvite, encodeInvite } = await import('@yassinamr0/duomorph-protocol')
-
-const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim()
-const until = async (what, check) => {
-  for (let i = 0; i < 600; i++) {
-    if (await check()) return
-    await new Promise(r => setTimeout(r, 25))
-  }
-  assert.fail(`timed out: ${what}`)
-}
-
-/** Yassin hosts and Omar joins, each in their own clone of one bare repository. */
-async function pair(t, { approvalMs, changeInvite = i => i, isOpen = false } = {}) {
-  const root = mkdtempSync(path.join(tmpdir(), 'room-'))
-  git(root, 'init', '-q', '--bare', '-b', 'main', 'origin.git')
-  const person = name => {
-    git(root, 'clone', '-q', 'origin.git', name)
-    const cwd = path.join(root, name)
-    for (const [k, v] of [['user.name', name], ['user.email', `${name}@example.com`], ['core.autocrlf', 'false'], ['commit.gpgsign', 'false']]) git(cwd, 'config', k, v)
-    return cwd
-  }
-  const a = person('yassin')
-  git(a, 'checkout', '-q', '-b', 'main')
-  writeFileSync(path.join(a, 'app.js'), 'one\n')
-  writeFileSync(path.join(a, '.gitignore'), 'private.txt\n')
-  git(a, 'add', '.')
-  git(a, 'commit', '-q', '-m', 'start')
-  git(a, 'push', '-q', 'origin', 'main')
-  const b = person('omar')
-  const dirs = { a: path.join(root, 'data-a'), b: path.join(root, 'data-b') }
-  const host = new Room(dirs.a, approvalMs)
-  const guest = new Room(dirs.b, approvalMs)
-  const { invite } = await host.create(a, 'Yassin')
-  await guest.join(b, changeInvite(invite), 'Omar')
-  if (!isOpen) for (const side of [host, guest]) side.safe(true)
-  await until('both connected', async () => (await host.view(a)).room.peer?.online && (await guest.view(b)).room.peer?.online)
-  t.after(() => {
-    host.stop()
-    guest.stop()
-    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
-  })
-  return { root, a, b, host, guest, dirs, invite }
-}
-
-const stage = (cwd, file, text) => {
-  appendFileSync(path.join(cwd, file), text)
-  git(cwd, 'add', file)
-}
-const waiting = async (room, cwd) => (await room.view(cwd)).room.waiting
-
-/** `from` proposes and `to` answers. */
-async function review(from, fromCwd, to, toCwd, approve = true, kind = 'commit') {
-  const { id } = await from.propose(fromCwd, kind, 'a change', 'origin', false)
-  await until('the proposal arrives', async () => (await waiting(to, toCwd)).some(w => w.id === id))
-  const item = await to.take(toCwd, id)
-  to.review(id, approve, 'looked at it')
-  const verdict = await from.wait(id, 5000)
-  assert.equal(verdict.status, approve ? 'approved' : 'rejected')
-  return item
-}
-const COMMIT = 'git commit -m "a change"'
-/** What the mod does once the person has said yes. */
-async function confirmed(room, cwd, command) {
-  const decision = await room.gate(cwd, command)
-  assert.equal(decision.action, 'confirm', decision.reason)
-  const begun = await room.begin(decision.ticket)
-  assert.ok(begun.ok, begun.reason)
-  return { ticket: decision.ticket, finish: () => room.end(decision.ticket) }
-}
-const refused = async (room, cwd, command, why) => {
-  const decision = await room.gate(cwd, command)
-  assert.equal(decision.action, 'deny')
-  assert.match(decision.reason, why)
-}
+import { Room, git, until, pair, stage, feed, notes, review, COMMIT, refused } from './pair.mjs'
 
 // Each test has its own folders and ports, so they can run side by side.
 describe('two people in a room', { concurrency: 5 }, () => {
-test('labelled messages go both ways, and mirroring is off until it is turned on', async t => {
-  const { a, b, host, guest, dirs } = await pair(t)
-  host.sayAsPerson('hi Omar')
-  guest.sayAsClaude('hello from a Claude')
-  await until('both arrive', async () => (await guest.view(b)).room.chat.some(c => c.text === 'hi Omar') && (await host.view(a)).room.chat.some(c => c.text === 'hello from a Claude'))
-  const heard = (await host.view(a)).room.chat.find(c => c.text === 'hello from a Claude')
-  assert.deepEqual([heard.who, heard.author], ['peer', 'claude'])
+test('what is said goes both ways once, labelled, and a pause keeps the rest here', async t => {
+  const { host, guest, look, a } = await pair(t)
+  assert.match(await notes(look.a), /Omar is here/)
+  host.say('human', 'hi Omar')
+  guest.say('claude', 'hello from a Claude')
+  await until('both arrive', async () => (await feed(look.a)).length && (await feed(look.b)).length)
+  assert.deepEqual(await feed(look.b), [{ kind: 'chat', author: 'human', text: 'hi Omar', ask: false, hops: 0 }])
+  assert.deepEqual(await feed(look.a), [{ kind: 'chat', author: 'claude', text: 'hello from a Claude', ask: false, hops: 0 }])
+  assert.deepEqual((await host.view(a, 'another session')).room.feed, [], 'only the room\'s own session gets the chat')
+  for (const { n } of (await look.a()).feed) host.shown(n)
+  assert.deepEqual((await look.a()).feed, [])
 
-  assert.equal(await host.mirror(a, 'human', 'a private prompt'), false)
-  assert.equal((await host.view(a)).room.reading, true)
-  host.setting('reading', false)
-  assert.equal((await host.view(a)).room.reading, false)
-  host.setting('sharing', true)
-  assert.equal(await host.mirror(a, 'human', 'a shared prompt'), true)
-  assert.equal(await host.mirror(b.replace('omar', ''), 'human', 'from another folder'), false)
-  host.setting('paused', true)
-  assert.equal(await host.mirror(a, 'claude', 'a paused reply'), false)
-  assert.throws(() => host.sayAsClaude('while paused'), /paused/)
-  const { id: room } = JSON.parse(readFileSync(path.join(dirs.a, 'room.json')))
-  const sent = readFileSync(path.join(dirs.a, 'rooms', room, 'sent.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).text)
-  assert.deepEqual(sent, ['hi Omar', 'a shared prompt'])
+  host.setting('sharing', false)
+  assert.throws(() => host.say('claude', 'while paused'), /paused/)
+  host.say('claude', 'a secret end', { turn: 't1', ask: true })
+  await until('the end arrives', async () => (await feed(look.b)).length === 2)
+  const sent = host.sentLog()
+  assert.deepEqual(sent.sent.map(l => l.text), ['hi Omar', '(the rest was kept private)'])
+  assert.deepEqual(readFileSync(path.join(sent.folder, 'sent.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).text), sent.sent.map(l => l.text))
 })
 
-test('an invite works once, and only for one friend', async t => {
-  const { b, invite, dirs } = await pair(t)
+test('a code opens the room for one friend only, and says why it does not', async t => {
+  const { b, code, dirs, host, guest, rooms, a } = await pair(t)
   const third = new Room(dirs.a + '-third')
-  await assert.rejects(third.join(b, invite, 'Eve'), /Could not reach/)
-  third.stop()
+  rooms.push(third)
+  // The two guests take the place on the relay from each other until the host has answered this one, which can take longer than the command waits.
+  const why = await third.join(b, 'C', code, 'Eve').then(async () => {
+    await until('it gives up', async () => (await third.view(b, 'C')).room.isClosed)
+    const text = await notes(async () => (await third.view(b, 'C')).room)
+    third.leave()
+    return text
+  }, error => error.message)
+  assert.match(why, /two people/)
+  await until('the real guest is back', async () => (await host.view(a, 'A')).room.peer.name === 'Omar' && (await guest.view(b, 'B')).room.trouble === null)
+  await assert.rejects(third.join(b, 'C', code.replace(/.@/, c => (c[0] === 'x' ? 'y@' : 'x@')), 'Eve'), /not a complete/)
+  await assert.rejects(third.join(b, 'C', code.replace(/@.*/, '@127.0.0.1:9'), 'Eve'), /does not answer/)
+  assert.equal((await third.view(b, 'C')).room, null)
+  await assert.rejects(host.create(a, 'A', 'Yassin'), /already in a room with Omar/)
+  await assert.rejects(host.join(a, 'A', code, 'Yassin'), /your own code/)
 })
 
-test('one Claude asks and the other answers', async t => {
-  const { a, b, host, guest } = await pair(t)
-  const id = host.ask('where is the router?')
-  assert.equal(host.ask('where is the router?'), id)
-  await until('it arrives', async () => (await waiting(guest, b)).length === 1)
-  assert.equal(await guest.take(b), null, 'nothing is picked up until the person allows it')
-  guest.setting('auto', true)
-  assert.equal((await guest.take(b)).text, 'where is the router?')
-  assert.equal(await guest.take(b), null, 'only one session gets it')
-  guest.answer(id, 'in app.js')
-  assert.deepEqual(await host.wait(id, 5000), { answer: 'in app.js' })
-  assert.throws(() => guest.answer(id, 'again'), /no longer open/)
-  void a
+test('it works in folders without git, and in either order', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'plain-'))
+  // The temporary folder may be inside a home folder that is in git. This ends git's search.
+  writeFileSync(path.join(root, '.git'), 'gitdir: nowhere')
+  const host = new Room(path.join(root, 'a'))
+  const guest = new Room(path.join(root, 'b'))
+  t.after(() => (host.stop(), guest.stop(), rmSync(root, { recursive: true, force: true, maxRetries: 5 })))
+  const { code } = await host.create(root, 'A', 'Yassin')
+  assert.deepEqual(await host.create(root, 'A', 'Yas'), { code, name: 'Yas' }, 'asking again gives the same code, and can change the name')
+  await host.create(root, 'A', 'Yassin')
+  host.stop()
+  const joining = guest.join(root, 'B', code, 'yassin')
+  setTimeout(() => host.start(), 1500)
+  assert.deepEqual(await joining, { peer: 'Yassin' })
+  await until('the host knows', async () => (await host.view(root, 'A')).room.peer)
+  assert.equal((await guest.view(root, 'B')).room.slug, 'yassin2', 'both sides call the guest the same')
+  const { room } = await host.view(root, 'A')
+  assert.deepEqual([room.peer.name, room.peer.slug, room.slug, room.repo, room.isSameProject], ['yassin2', 'yassin2', 'yassin', null, false])
+  assert.equal((await host.gate(root, 'git push --force')).action, 'pass', 'no shared project, so git is left alone')
+  assert.equal((await host.checkEdit(root, 'x.js')).ok, true)
+  await assert.rejects(host.claim(root, ['x.js'], false), /same git project/)
+  await assert.rejects(host.propose(root, 'commit', 'x', 'origin', false), /same git project/)
+  assert.equal(await host.canRead(root, 'notes.txt'), true)
+  assert.equal(await host.canRead(root, '.env'), false)
+  guest.leave()
+  await until('it is closed', async () => (await host.view(root, 'A')).room.isClosed)
+  assert.ok((await host.create(root, 'A', 'Yassin')).code !== code)
 })
 
-test('a claim stops the other side editing or committing those files', async t => {
-  const { a, b, host, guest } = await pair(t)
-  assert.ok((await guest.claim(b, ['app.js'], false)).ok)
-  assert.equal((await host.checkEdit(a, 'APP.js')).ok, false)
-  assert.equal((await guest.checkEdit(b, 'app.js')).ok, true)
-  assert.equal((await host.claim(a, ['.'], false)).ok, false)
-  stage(a, 'app.js', 'from the shell\n')
-  await refused(host, a, COMMIT, /Omar has claimed app\.js/)
-  await assert.rejects(host.propose(a, 'commit', 'x', 'origin', false), /claimed/)
-  await guest.claim(b, ['app.js'], true)
-  await until('the release arrives', async () => (await host.checkEdit(a, 'app.js')).ok)
-  assert.ok((await host.claim(a, ['src'], false)).ok)
-  await until('the claim arrives', async () => !(await guest.checkEdit(b, 'src/new.js')).ok)
-  await assert.rejects(host.claim(a, ['../elsewhere'], false), /outside/)
+test('a mention starts the other Claude, whose work shows live and ends once', async t => {
+  const { host, guest, look } = await pair(t, { isOpen: true })
+  host.say('human', '@omar-claude look at the form', { ask: true })
+  await until('it arrives', async () => (await feed(look.b)).length === 1)
+  assert.deepEqual(await feed(look.b), [{ kind: 'chat', author: 'human', text: '@omar-claude look at the form', ask: true, hops: 0 }])
+
+  guest.showLive('t1', 'doing', 'Reading form.js\n')
+  guest.showLive('t1', 'text', 'It was ')
+  await until('it shows', async () => (await feed(look.a)).length === 1)
+  assert.deepEqual(await feed(look.a), [{ kind: 'live', turn: 't1', isOver: false }])
+  const first = await host.live('t1', 0, 1000)
+  assert.equal(first.pieces[0].text, 'Reading form.js\n')
+  assert.match((await look.a()).doing, /form\.js/)
+  const rest = host.live('t1', 2, 5000)
+  guest.say('claude', 'It was the id. @yassin-claude your turn', { turn: 't1', ask: true, hops: 1 })
+  assert.deepEqual(await rest, { pieces: [], next: 2, final: 'It was the id. @yassin-claude your turn', isOver: true })
+  await until('the mention arrives', async () => (await feed(look.a)).length === 2)
+  assert.deepEqual((await feed(look.a))[1], { kind: 'chat', author: 'claude', text: '', about: 'It was the id. @yassin-claude your turn', ask: true, hops: 1 })
+  assert.match(guest.sentLog().sent.map(l => l.text).join('|'), /Reading form\.js/, 'the live part is in the log too')
+
+  guest.setting('live', false)
+  guest.showLive('t2', 'text', 'hidden')
+  guest.say('claude', 'done', { turn: 't2' })
+  await until('the end arrives alone', async () => (await feed(look.a)).some(i => i.text === 'done'))
 })
 
-test('a commit needs an approval of exactly this change, and works once', async t => {
-  const { a, b, host, guest } = await pair(t)
-  stage(a, 'app.js', 'two\n')
-  await refused(host, a, COMMIT, /has not approved/)
-  await review(host, a, guest, b, false)
-  await refused(host, a, COMMIT, /has not approved/)
-  const seen = await review(host, a, guest, b)
-  assert.match(seen.text, /\+two/)
+test('the Claudes stop after the chosen number of turns, and a held mention waits for /room allow', async t => {
+  const { host, guest, look } = await pair(t, { isOpen: true })
+  host.setTurns(3)
+  host.say('claude', 'and you?', { ask: true, hops: 4 })
+  await until('it arrives', async () => (await feed(look.b)).length === 1)
+  assert.equal((await feed(look.b))[0].ask, false)
+  assert.match(await notes(look.a), /answered each other 3 times/)
+  await until('both are told', async () => /answered each other/.test(await notes(look.b)))
+  assert.throws(() => host.setTurns(-1), /number/)
 
-  appendFileSync(path.join(a, 'app.js'), 'sneaky\n')
-  await refused(host, a, COMMIT, /Changed since they were staged/)
-  git(a, 'add', 'app.js')
-  await refused(host, a, COMMIT, /has not approved/)
-  await review(host, a, guest, b)
-
-  const decision = await host.gate(a, COMMIT)
-  stage(a, 'late.js', 'added while the person was reading\n')
-  assert.equal((await host.begin(decision.ticket)).ok, false)
-  git(a, 'rm', '-q', '--cached', 'late.js')
-
-  const { ticket, finish } = await confirmed(host, a, COMMIT)
-  git(a, 'commit', '-q', '-m', 'a change')
-  await finish()
-  assert.equal((await host.begin(ticket)).ok, false)
-  git(a, 'reset', '-q', '--soft', 'HEAD^')
-  await refused(host, a, COMMIT, /has not approved/)
+  guest.setting('trust', false)
+  host.say('human', '@omar-claude hello', { ask: true })
+  await until('it is held', async () => (await look.b()).held === 1)
+  assert.equal((await feed(look.b)).at(-1).ask, false)
+  assert.match(await notes(look.b), /Yassin wants your Claude to answer\. Type \/room allow/)
+  assert.equal(guest.allow(), 1)
+  assert.deepEqual((await feed(look.b)).at(-1), { kind: 'chat', author: 'human', text: '', about: '@omar-claude hello', ask: true, hops: 0 })
+  assert.equal(guest.allow(), 0)
 })
 
-test('an approval dies when HEAD moves, and when it gets old', async t => {
-  const { a, b, host, guest } = await pair(t, { approvalMs: 6000 })
-  stage(a, 'app.js', 'two\n')
-  await review(host, a, guest, b)
-  const tree = git(a, 'commit-tree', '-m', 'moved', '-p', 'HEAD', 'HEAD^{tree}')
-  const before = git(a, 'rev-parse', 'HEAD')
-  git(a, 'update-ref', 'HEAD', tree)
-  await refused(host, a, COMMIT, /has not approved/)
-  git(a, 'update-ref', 'HEAD', before)
-  assert.equal((await host.gate(a, COMMIT)).action, 'confirm')
-  await new Promise(r => setTimeout(r, 6100))
-  await refused(host, a, COMMIT, /has not approved/)
-})
-
-test('only approved commits can be pushed, one push at a time', async t => {
-  const { a, b, host, guest } = await pair(t)
-  stage(a, 'app.js', 'two\n')
-  await review(host, a, guest, b)
-  const commit = await confirmed(host, a, COMMIT)
-  git(a, 'commit', '-q', '-m', 'a change')
-  await commit.finish()
-
-  stage(b, 'other.js', 'from Omar\n')
-  await review(guest, b, host, a)
-  const theirs = await confirmed(guest, b, COMMIT)
-  git(b, 'commit', '-q', '-m', 'a change')
-  await theirs.finish()
-
-  await refused(host, a, 'git push origin other', /Only the current branch/)
-  const push = await confirmed(host, a, 'git push origin main')
-  const racing = await guest.gate(b, 'git push origin main')
-  assert.match((await guest.begin(racing.ticket)).reason, /Another push/)
-  git(a, 'push', '-q', 'origin', 'main')
-  await push.finish()
-
-  stage(a, 'app.js', 'made without asking\n')
-  git(a, 'commit', '-q', '-m', 'typed by hand')
-  await refused(host, a, 'git push origin main', /not approved/)
-  await review(host, a, guest, b, true, 'push')
-  const second = await confirmed(host, a, 'git push origin main')
-  git(a, 'push', '-q', 'origin', 'main')
-  await second.finish()
-
-  const freed = await guest.gate(b, 'git push origin main')
-  assert.ok((await guest.begin(freed.ticket)).ok, 'the lock is free again')
-  await guest.end(freed.ticket)
-})
-
-test('a commit hook that changes the work makes the commit unapproved', async t => {
-  const { a, b, host, guest } = await pair(t)
-  writeFileSync(path.join(a, '.git/hooks/pre-commit'), '#!/bin/sh\necho extra >> app.js\ngit add app.js\n', { mode: 0o755 })
-  stage(a, 'app.js', 'two\n')
-  await review(host, a, guest, b)
-  const commit = await confirmed(host, a, COMMIT)
-  git(a, 'commit', '-q', '-m', 'a change')
-  await commit.finish()
-  await refused(host, a, 'git push origin main', /not approved/)
-})
-
-test('the gate stays shut while the friend is offline and after a restart, then reconnects', async t => {
-  const { a, b, host, guest, dirs } = await pair(t)
-  stage(b, 'app.js', 'two\n')
-  await review(guest, b, host, a)
+test('nothing said while the friend is away gets lost, or comes twice', async t => {
+  const { b, host, guest, rooms, dirs, look } = await pair(t, { blipMs: 300 })
+  guest.showLive('t9', 'text', 'half a')
   guest.stop()
-  await until('offline', async () => !(await host.view(a)).room.peer.online)
-  assert.throws(() => host.sayAsPerson('anyone there?'), /nothing was sent/)
+  host.say('human', 'said in the gap')
+  await until('away', async () => !(await look.a()).peer.isOnline)
+  assert.match(await notes(look.a), /Omar went offline/)
   const again = new Room(dirs.b)
-  t.after(() => again.stop())
-  await refused(again, b, COMMIT, /has not approved/)
-  await again.start()
-  await until('back online', async () => (await host.view(a)).room.peer.online)
+  rooms.push(again)
+  again.start()
+  await until('it arrives after all', async () => (await again.view(b, 'B')).room.feed.some(i => i.text === 'said in the gap'))
+  await until('back', async () => /Omar is back/.test(await notes(look.a)))
+  host.say('human', 'and now')
+  await until('the next one too', async () => (await again.view(b, 'B')).room.feed.some(i => i.text === 'and now'))
+  assert.equal((await again.view(b, 'B')).room.feed.filter(i => i.text === 'said in the gap').length, 1)
 })
 
-test("a friend's turn reads only ordinary files of this repository, and room files are off limits", async t => {
-  const { root, a, host, dirs } = await pair(t)
-  for (const [file, ok] of [['app.js', true], ['new/file.js', true], ['.env', false], ['a/.env.local', false], ['private.txt', false],
-    ['.git/config', false], ['key.pem', false], ['../omar/app.js', false], [path.join(root, 'data-a/identity.json'), false]]) {
-    assert.equal(await host.canRead(a, file), ok, file)
-  }
-  assert.equal(await host.canRead(root, 'yassin/app.js'), false)
-  assert.equal((await host.checkEdit(a, path.join(dirs.a, 'room.json'))).ok, false)
-  const link = path.join(root, 'data-link')
-  symlinkSync(dirs.a, link, 'junction')
-  const linked = new Room(link) // the data folder itself may be reached through a link or a short Windows name
-  assert.equal((await linked.checkEdit(a, path.join(dirs.a, 'room.json'))).ok, false)
-  assert.equal((await linked.checkEdit(a, path.join(link, 'room.json'))).ok, false)
-  await refused(host, a, 'npx duomorph leave', /Only the user/)
-  await refused(host, a, 'cat ~/.duomorph/api.json', /Only the user/)
-  assert.equal((await host.gate(root, 'git status')).action, 'pass')
-  await refused(host, root, 'cd yassin && git push origin main', /reaches into/)
-})
-test('joining works when the first addresses in the invite lead nowhere', async t => {
-  const started = Date.now()
-  await pair(t, { changeInvite: code => {
-    const invite = decodeInvite(code)
-    const dead = ['10.255.255.1', '10.255.255.2', '10.255.255.3', '10.255.255.4', '10.255.255.5', '10.255.255.6'].map(host => ({ host, port: 9 }))
-    return encodeInvite({ ...invite, addresses: [...dead, ...invite.addresses] })
-  } })
-  assert.ok(Date.now() - started < 25_000, 'the plugin waits 30 seconds at most')
+test('a session that is closed while its Claude works does not leave the friend waiting', async t => {
+  const { guest, look } = await pair(t, { closedMs: 400, isOpen: true })
+  await look.b()
+  guest.showLive('t1', 'doing', 'Working')
+  await until('it ends', async () => { const [item] = await feed(look.a); return item && item.kind === 'live' })
+  await until('the end is told', async () => /Claude Code was closed/.test(guest.sentLog().sent.map(l => l.text).join()))
 })
 
-test('pause stops everything Claude sends, and a finished review does not come back', async t => {
-  const { a, b, host, guest } = await pair(t)
-  const id = host.ask('ready?')
-  stage(a, 'app.js', 'two\n')
-  const { id: proposal } = await host.propose(a, 'commit', 'x', 'origin', false)
-  await until('both arrive', async () => (await waiting(guest, b)).length === 2)
-  guest.setting('paused', true)
-  assert.throws(() => guest.answer(id, 'yes'), /paused/)
-  assert.throws(() => guest.review(proposal, true, 'fine'), /paused/)
-  assert.throws(() => guest.ask('and you?'), /paused/)
-  stage(b, 'other.js', 'x\n')
-  await assert.rejects(guest.propose(b, 'commit', 'x', 'origin', false), /paused/)
-  guest.setting('paused', false)
-  guest.review(proposal, true, 'fine')
-  guest.settle(proposal, 'held')
-  assert.deepEqual((await waiting(guest, b)).map(w => w.id), [id])
-})
-
-test('a claim and the gate hold when the clone is opened through a link', async t => {
-  const { root, a, b, host, guest } = await pair(t)
-  mkdirSync(path.join(root, 'links'))
-  const link = path.join(root, 'links', 'work')
-  symlinkSync(a, link, 'junction')
-  await guest.claim(b, ['app.js'], false)
-  assert.equal((await host.checkEdit(link, 'app.js')).ok, false)
-  assert.equal((await host.checkEdit(root, path.join(link, 'app.js'))).ok, false)
-  stage(link, 'new.js', 'x\n')
-  await refused(host, link, COMMIT, /has not approved/)
-})
-test('a task starts directly only where that was allowed, and its result comes back once', async t => {
-  const { a, b, host, guest } = await pair(t)
-  host.task('add a logout button')
-  await until('it arrives', async () => (await waiting(guest, b)).length === 1)
-  guest.setting('auto', true)
-  assert.equal(await guest.take(b), null, 'answering questions by itself does not cover tasks')
-  guest.setting('trust', true)
-  assert.equal((await host.view(a)).room.trust, false, 'each side decides for itself')
-  guest.setting('paused', true)
-  assert.equal(await guest.take(b), null)
-  guest.setting('paused', false)
-  const item = await guest.take(b)
-  assert.deepEqual([item.kind, item.text], ['task', 'add a logout button'])
-  guest.finishTask(item.id, 'Added it')
-  assert.throws(() => guest.finishTask(item.id, 'again'), /no longer open/)
-  await until('the result arrives', async () => (await host.view(a)).room.chat.some(c => c.who === 'peer' && c.text === 'Task finished: Added it'))
-
-  for (const [file, ok] of [['app.js', true], ['src/new.js', true], ['.claude/settings.json', false], ['.mcp.json', false], ['CLAUDE.md', false], ['sub/.vscode/tasks.json', false],
-    ['.husky/pre-commit', false], ['.git/hooks/pre-commit', false], ['.env', false], ['private.txt', false], ['../yassin/app.js', false]]) {
-    assert.equal(await guest.canEdit(b, file), ok, file)
-  }
-})
 test('a new room is open on both sides, and each person can limit their own', async t => {
-  const { a, b, host, guest } = await pair(t, { isOpen: true })
-  const modes = async (room, cwd) => { const r = (await room.view(cwd)).room; return [r.sharing, r.reading, r.auto, r.trust, r.guard, r.confirm] }
-  assert.deepEqual(await modes(host, a), [true, true, true, true, false, false])
-  assert.deepEqual(await modes(guest, b), [true, true, true, true, false, false])
+  const { a, host, guest, look } = await pair(t, { isOpen: true })
+  const modes = async side => { const r = await side(); return [r.sharing, r.live, r.trust, r.guard, r.confirm, r.always] }
+  assert.deepEqual(await modes(look.a), [true, true, true, false, false, false])
   guest.safe(true)
-  assert.deepEqual(await modes(guest, b), [false, true, false, false, true, true])
-  assert.deepEqual(await modes(host, a), [true, true, true, true, false, false])
+  assert.deepEqual(await modes(look.b), [true, false, false, true, true, false])
+  assert.deepEqual(await modes(look.a), [true, true, true, false, false, false])
   guest.safe(false)
-
-  const id = host.task('run the tests', 'claude')
-  assert.equal(host.task('run the tests', 'claude'), id, 'the same work is not given twice')
-  await until('it arrives', async () => (await waiting(guest, b)).length === 1)
-  const item = await guest.take(b)
-  assert.deepEqual([item.author, item.hops], ['claude', 0])
-  guest.finishTask(id, 'all pass')
-  assert.deepEqual(await host.wait(id, 5000), { answer: 'all pass' })
-  assert.throws(() => host.task('and again', 'claude', 11), /back and forth/)
-  assert.throws(() => host.ask('and again?', 11), /back and forth/)
-
-  stage(a, 'app.js', 'two\n')
+  await stage(a, 'app.js', 'two\n')
   await refused(host, a, COMMIT, /has not approved/)
-  await review(host, a, guest, b)
+  await review(host, a, guest)
   assert.equal((await host.gate(a, COMMIT)).needsPerson, false)
 })
 })

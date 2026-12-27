@@ -1,8 +1,8 @@
 {
   "name": "@yassinamr0/duomorph-protocol",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Signed, encrypted messages and invite codes for coding agents working together on two computers.",
+  "description": "Signed, encrypted messages and room codes for coding agents working together on two computers.",
   "license": "MIT",
   "type": "module",
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },

@@ -1,25 +1,26 @@
 #!/usr/bin/env node
-// Built by scripts/bundle.mjs from packages/daemon 0.1.0 (MIT). Do not edit.
+// Built by scripts/bundle.mjs from packages/daemon 0.3.0 (MIT). Do not edit.
 
 // packages/daemon/dist/cli.js
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import path5 from "node:path";
+import { existsSync as existsSync2 } from "node:fs";
+import { homedir as homedir3, userInfo as userInfo2 } from "node:os";
+import path6 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // packages/daemon/dist/api.js
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { rmSync } from "node:fs";
+import { randomBytes as randomBytes2, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { rmSync as rmSync3 } from "node:fs";
 import { createServer } from "node:http";
-import path2 from "node:path";
+import path5 from "node:path";
 
 // packages/daemon/dist/config.js
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 var NAME = "duomorph";
-var VERSION = "0.1.0";
+var VERSION = "0.3.0";
+var RELAY = "duomorph-relay.yassincemal777.workers.dev";
 var dataDir = () => process.env.ROOM_DATA_DIR ?? path.join(homedir(), `.${NAME}`);
 function readJson(file) {
   let text3;
@@ -39,122 +40,14 @@ function writeJson(file, value) {
   renameSync(temporary, file);
 }
 
-// packages/daemon/dist/api.js
-var apiFile = (dir) => path2.join(dir, "api.json");
-var text = (args, name) => {
-  const value = args[name];
-  if (typeof value !== "string" || !value)
-    throw new Error(`${name} is missing`);
-  return value;
-};
-var oneOf = (args, name, ...values) => {
-  if (!values.includes(args[name]))
-    throw new Error(`${name} must be one of: ${values.join(", ")}`);
-  return args[name];
-};
-var routes = (room, stop) => ({
-  view: (a) => room.view(text(a, "cwd"), typeof a.rev === "number" ? a.rev : void 0),
-  create: (a) => room.create(text(a, "cwd"), text(a, "name")),
-  join: (a) => room.join(text(a, "cwd"), text(a, "code"), text(a, "name")),
-  leave: () => room.leave(),
-  set: (a) => room.setting(oneOf(a, "name", "sharing", "paused", "auto", "reading", "trust", "guard", "confirm"), a.value === true),
-  safe: (a) => room.safe(a.value === true),
-  say: (a) => room.sayAsPerson(text(a, "text")),
-  "claude-say": (a) => room.sayAsClaude(text(a, "text")),
-  mirror: async (a) => ({ sent: await room.mirror(text(a, "cwd"), oneOf(a, "author", "human", "claude"), text(a, "text")) }),
-  ask: (a) => ({ id: room.ask(text(a, "text"), Number(a.hops) || 0) }),
-  answer: (a) => room.answer(text(a, "id"), text(a, "text")),
-  task: (a) => ({ id: room.task(text(a, "text"), a.author === "claude" ? "claude" : "human", Number(a.hops) || 0) }),
-  "finish-task": (a) => room.finishTask(text(a, "id"), text(a, "text")),
-  wait: async (a) => ({ result: await room.wait(text(a, "id"), Number(a.ms) || 0) }),
-  take: async (a) => ({ item: await room.take(text(a, "cwd"), typeof a.id === "string" ? a.id : void 0) }),
-  settle: (a) => room.settle(text(a, "id"), oneOf(a, "status", "held", "done")),
-  claim: (a) => {
-    if (!Array.isArray(a.paths) || !a.paths.every((p) => typeof p === "string" && p))
-      throw new Error("paths must be a list of files");
-    return room.claim(text(a, "cwd"), a.paths, a.release === true);
-  },
-  propose: (a) => room.propose(text(a, "cwd"), oneOf(a, "kind", "commit", "push"), text(a, "message"), typeof a.remote === "string" && a.remote ? a.remote : "origin", a.isDryRun === true),
-  review: (a) => room.review(text(a, "id"), a.approve === true, typeof a.reason === "string" ? a.reason : ""),
-  gate: (a) => room.gate(text(a, "cwd"), text(a, "command")),
-  begin: (a) => room.begin(text(a, "ticket")),
-  end: (a) => room.end(text(a, "ticket")),
-  "check-edit": (a) => room.checkEdit(text(a, "cwd"), text(a, "file")),
-  "can-read": async (a) => ({ ok: await room.canRead(text(a, "cwd"), text(a, "file")) }),
-  "can-edit": async (a) => ({ ok: await room.canEdit(text(a, "cwd"), text(a, "file")) }),
-  stop
-});
-async function serveApi(room, dir, onStop) {
-  const token = randomBytes(32).toString("base64url");
-  const expected = Buffer.from(`Bearer ${token}`);
-  let port = 0;
-  let lastUsed = Date.now();
-  const stop = () => {
-    rmSync(apiFile(dir), { force: true });
-    setTimeout(onStop, 50);
-  };
-  const handlers = routes(room, stop);
-  const server = createServer((request, response) => {
-    const reply = (status2, value) => {
-      response.writeHead(status2, { "content-type": "application/json" }).end(JSON.stringify(value ?? {}));
-    };
-    const given = Buffer.from(request.headers.authorization ?? "");
-    const isLocal = request.headers.host === `127.0.0.1:${port}` && request.headers.origin === void 0;
-    if (!isLocal || request.method !== "POST" || given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      return reply(403, { error: "forbidden" });
-    }
-    lastUsed = Date.now();
-    const name = (request.url ?? "").slice(1);
-    const handler = Object.hasOwn(handlers, name) ? handlers[name] : void 0;
-    if (!handler)
-      return reply(404, { error: "unknown call" });
-    const chunks = [];
-    let size = 0;
-    request.on("data", (chunk) => {
-      size += chunk.length;
-      if (size > 1 << 20)
-        request.destroy();
-      else
-        chunks.push(chunk);
-    });
-    request.on("end", async () => {
-      try {
-        const args = JSON.parse(Buffer.concat(chunks).toString() || "{}");
-        if (typeof args !== "object" || args === null)
-          throw new Error("bad request");
-        reply(200, await handler(args));
-      } catch (error) {
-        reply(400, { error: error.message });
-      }
-    });
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  port = server.address().port;
-  writeJson(apiFile(dir), { port, token, pid: process.pid, version: VERSION });
-  return { server, lastUsed: () => lastUsed };
-}
-async function callApi(info, name, args = {}, timeoutMs = 3e4) {
-  const response = await fetch(`http://127.0.0.1:${info.port}/${name}`, {
-    method: "POST",
-    body: JSON.stringify(args),
-    signal: AbortSignal.timeout(timeoutMs),
-    headers: { authorization: `Bearer ${info.token}` }
-  });
-  const value = await response.json();
-  if (!response.ok)
-    throw new Error(value.error);
-  return value;
-}
-
-// packages/daemon/dist/link.js
-import { connect, createServer as createServer2 } from "node:net";
-import { networkInterfaces } from "node:os";
+// packages/daemon/dist/room.js
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { appendFileSync, mkdirSync as mkdirSync3, rmSync as rmSync2 } from "node:fs";
+import { userInfo } from "node:os";
+import path4 from "node:path";
 
 // packages/protocol/dist/crypto.js
-import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, sign as edSign, timingSafeEqual as timingSafeEqual2, verify as edVerify } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, sign as edSign, timingSafeEqual, verify as edVerify } from "node:crypto";
 var ED_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 var X_PREFIX = Buffer.from("302a300506032b656e032100", "hex");
 var rawPublic = (key2) => key2.export({ type: "spki", format: "der" }).subarray(-32);
@@ -171,7 +64,7 @@ function createIdentity() {
     privateKey: privateKey.export({ type: "pkcs8", format: "der" }).toString("base64url")
   };
 }
-var domained = (domain, data) => Buffer.concat([Buffer.from(`agent-room/v1/${domain}\0`), data]);
+var domained = (domain, data) => Buffer.concat([Buffer.from(`duomorph/v2/${domain}\0`), data]);
 function sign(identity, domain, data) {
   const key2 = createPrivateKey({ key: Buffer.from(identity.privateKey, "base64url"), format: "der", type: "pkcs8" });
   return edSign(null, domained(domain, data), key2).toString("base64url");
@@ -185,7 +78,7 @@ function verify(publicKey, domain, data, signature) {
 }
 var sha256 = (data) => createHash("sha256").update(data).digest();
 var hmac = (key2, data) => createHmac("sha256", key2).update(data).digest();
-var safeEqual = (a, b) => a.length === b.length && timingSafeEqual2(a, b);
+var safeEqual = (a, b) => a.length === b.length && timingSafeEqual(a, b);
 var fingerprint = (publicKey) => sha256(Buffer.from(publicKey, "base64url")).toString("hex").slice(0, 16).match(/.{4}/g).join("-");
 function createEphemeral() {
   const { publicKey, privateKey } = generateKeyPairSync("x25519");
@@ -193,15 +86,15 @@ function createEphemeral() {
 }
 function createChannel(own, peerPublic, transcript, role) {
   const shared = diffieHellman({ privateKey: own, publicKey: publicFrom(X_PREFIX, peerPublic) });
-  const derive = (info) => Buffer.from(hkdfSync("sha256", shared, transcript, `agent-room/v1/${info}`, 32));
-  const hostKey = derive("host-to-guest");
-  const guestKey = derive("guest-to-host");
+  const derive2 = (info) => Buffer.from(hkdfSync("sha256", shared, transcript, `duomorph/v2/${info}`, 32));
+  const hostKey = derive2("host-to-guest");
+  const guestKey = derive2("guest-to-host");
   const [sendKey, receiveKey] = role === "host" ? [hostKey, guestKey] : [guestKey, hostKey];
   let sent = 0n;
   let received = 0n;
-  const nonce = (count) => {
+  const nonce = (count2) => {
     const bytes = Buffer.alloc(12);
-    bytes.writeBigUInt64BE(count, 4);
+    bytes.writeBigUInt64BE(count2, 4);
     return bytes;
   };
   return {
@@ -220,65 +113,98 @@ function createChannel(own, peerPublic, transcript, role) {
 }
 
 // packages/protocol/dist/invite.js
-import { randomBytes as randomBytes2 } from "node:crypto";
-var PREFIX = "room1_";
-var createToken = () => randomBytes2(16).toString("base64url");
-var encodeInvite = (invite) => PREFIX + Buffer.from(JSON.stringify({
-  r: invite.room,
-  k: invite.hostKey,
-  t: invite.token,
-  e: invite.expiresAt,
-  a: invite.addresses.map((a) => [a.host, a.port])
-})).toString("base64url");
-function decodeInvite(code, now = Date.now()) {
-  const bad = new Error("That is not a valid invite code.");
-  const text3 = code.trim();
-  if (!text3.startsWith(PREFIX) || text3.length > 4096)
-    throw bad;
-  let raw;
-  try {
-    raw = JSON.parse(Buffer.from(text3.slice(PREFIX.length), "base64url").toString());
-  } catch {
-    throw bad;
+import { hkdfSync as hkdfSync2, randomBytes } from "node:crypto";
+var LETTERS = "0123456789abcdefghjkmnpqrstvwxyz";
+var SECRET_BYTES = 16;
+var SECRET_LETTERS = 26;
+var CODE = /\bduo-([0-9a-z]{28})(?:@([a-z0-9.-]+(?::\d{1,5})?))?(?![0-9a-z@])/i;
+function toLetters(bytes) {
+  let bits = 0n;
+  for (const byte of bytes)
+    bits = bits << 8n | BigInt(byte);
+  let text3 = "";
+  for (let i = 0; i < SECRET_LETTERS; i++, bits >>= 5n)
+    text3 = LETTERS[Number(bits & 31n)] + text3;
+  return text3;
+}
+function fromLetters(text3) {
+  let bits = 0n;
+  for (const letter of text3)
+    bits = bits << 5n | BigInt(LETTERS.indexOf(letter));
+  return Buffer.from((bits & (1n << 128n) - 1n).toString(16).padStart(SECRET_BYTES * 2, "0"), "hex");
+}
+var check = (letters) => {
+  const [a, b] = sha256(`duomorph/v2/code\0${letters}`);
+  return LETTERS[a & 31] + LETTERS[b & 31];
+};
+var derive = (secret, what) => Buffer.from(hkdfSync2("sha256", secret, "", `duomorph/v2/${what}`, 32)).toString("base64url");
+function createCode(relay = null) {
+  const letters = toLetters(randomBytes(SECRET_BYTES));
+  return `duo-${letters}${check(letters)}${relay ? `@${relay}` : ""}`;
+}
+function readCode(pasted) {
+  if (/\broom1_/.test(pasted))
+    throw new Error("That code is from an older version. Update the plugin on both computers, then make a new code.");
+  const [, typed, relay] = CODE.exec(pasted.slice(0, 4096)) ?? [];
+  const text3 = typed?.toLowerCase().replace(/o/g, "0").replace(/[il]/g, "1").replace(/u/g, "v");
+  const letters = text3?.slice(0, SECRET_LETTERS);
+  if (!letters || check(letters) !== text3.slice(SECRET_LETTERS)) {
+    throw new Error("That is not a complete room code. Copy all of it: it starts with duo-");
   }
-  const isText = (v) => typeof v === "string" && v.length > 0 && v.length <= 128;
-  if (!raw || !isText(raw.r) || !isText(raw.k) || !isText(raw.t) || !Number.isSafeInteger(raw.e))
-    throw bad;
-  if (!Array.isArray(raw.a) || raw.a.length === 0 || raw.a.length > 16)
-    throw bad;
-  const addresses = raw.a.map((a) => {
-    if (!Array.isArray(a) || !isText(a[0]) || !Number.isInteger(a[1]) || a[1] < 1 || a[1] > 65535)
-      throw bad;
-    return { host: a[0], port: a[1] };
-  });
-  if (raw.e <= now)
-    throw new Error("That invite code has expired. Ask for a new one.");
-  return { room: raw.r, hostKey: raw.k, token: raw.t, addresses, expiresAt: raw.e };
+  const secret = fromLetters(letters);
+  return {
+    code: `duo-${text3}${relay ? `@${relay.toLowerCase()}` : ""}`,
+    room: derive(secret, "room"),
+    token: derive(secret, "token"),
+    relay: relay?.toLowerCase() ?? null
+  };
 }
 
 // packages/protocol/dist/messages.js
 import { randomUUID } from "node:crypto";
-var PROTOCOL_VERSION = 1;
+var PROTOCOL_VERSION = 2;
 var MAX_DIFF_BYTES = 200 * 1024;
 var MAX_TEXT = 2e4;
-var text2 = (max, min = 0) => (v) => typeof v === "string" && v.length <= max && v.length >= min;
+var PACK_PIECE = 512 * 1024;
+var text = (max, min = 0) => (v) => typeof v === "string" && v.length <= max && v.length >= min;
+var maybe = (check2) => (v) => v === void 0 || check2(v);
+var count = (v) => Number.isSafeInteger(v) && v >= 0;
 var bool = (v) => typeof v === "boolean";
 var ttl = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 864e5;
-var oneOf2 = (...values) => (v) => values.includes(v);
+var oneOf = (...values) => (v) => values.includes(v);
 var listOf = (item, max) => (v) => Array.isArray(v) && v.length <= max && v.every(item);
-var object = (fields) => (v) => typeof v === "object" && v !== null && !Array.isArray(v) && Object.entries(fields).every(([key2, check]) => check(v[key2]));
-var id = text2(64, 1);
-var paths = listOf(text2(1024, 1), 500);
-var reason = text2(4e3);
+var object = (fields) => (v) => typeof v === "object" && v !== null && !Array.isArray(v) && Object.entries(fields).every(([key2, check2]) => check2(v[key2]));
+var id = text(64, 1);
+var paths = listOf(text(1024, 1), 500);
+var reason = text(4e3);
 var result = object({ requestId: id, ok: bool, reason });
-var hash = text2(64, 64);
+var hash = text(64, 64);
 var empty = object({});
 var CHECKS = {
-  chat: object({ author: oneOf2("human", "claude"), text: text2(MAX_TEXT, 1) }),
-  ask: object({ text: text2(MAX_TEXT, 1) }),
-  answer: object({ askId: id, text: text2(MAX_TEXT) }),
-  task: object({ text: text2(MAX_TEXT, 1) }),
-  "task.result": object({ taskId: id, text: text2(MAX_TEXT) }),
+  chat: object({
+    author: oneOf("human", "claude"),
+    text: text(MAX_TEXT),
+    ask: maybe(bool),
+    hops: maybe(count),
+    turn: maybe(id),
+    ended: maybe(bool)
+  }),
+  live: object({ turn: id, part: oneOf("doing", "text"), text: text(MAX_TEXT) }),
+  project: object({ ids: listOf(hash, 20), head: maybe(text(64)) }),
+  "pack.offer": object({
+    id,
+    name: text(100, 1),
+    branch: text(250, 1),
+    head: text(64, 40),
+    ids: listOf(hash, 20),
+    size: count,
+    hash,
+    isPart: bool
+  }),
+  "pack.want": object({ id, at: count }),
+  "pack.data": object({ id, at: count, data: text(Math.ceil(PACK_PIECE * 4 / 3) + 8) }),
+  "pack.result": object({ id, status: oneOf("ok", "held", "part", "off", "no"), reason }),
+  ack: object({ id }),
   "claim.request": object({ paths }),
   "claim.result": result,
   "claim.release": object({ paths }),
@@ -286,21 +212,20 @@ var CHECKS = {
   "lock.result": result,
   "lock.release": empty,
   state: object({
-    claims: listOf(object({ path: text2(1024, 1), owner: text2(64, 1), ttlMs: ttl }), 1e3),
-    lock: (v) => v === null || object({ owner: text2(64, 1), ttlMs: ttl })(v)
+    claims: listOf(object({ path: text(1024, 1), owner: text(64, 1), ttlMs: ttl }), 1e3),
+    lock: (v) => v === null || object({ owner: text(64, 1), ttlMs: ttl })(v)
   }),
   propose: object({
-    kind: oneOf2("commit", "push"),
-    head: text2(64, 1),
+    kind: oneOf("commit", "push"),
+    head: text(64, 1),
     diffHash: hash,
-    diff: text2(Math.ceil(MAX_DIFF_BYTES * 4 / 3) + 8),
+    diff: text(Math.ceil(MAX_DIFF_BYTES * 4 / 3) + 8),
     message: reason,
     files: paths,
     ttlMs: ttl
   }),
-  review: object({ proposalId: id, approve: bool, reason, head: text2(64, 1), diffHash: hash }),
-  bye: empty,
-  ping: empty
+  review: object({ proposalId: id, approve: bool, reason, head: text(64, 1), diffHash: hash }),
+  bye: empty
 };
 function createMessage(identity, room, type, payload) {
   const message = {
@@ -336,9 +261,13 @@ function readMessage(bytes, expected) {
     throw new Error(`invalid ${message.type} message`);
   return message;
 }
+var cleanText = (text3) => text3.replace(/(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "");
 var cleanName = (name) => name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").replace(/\s+/g, " ").trim().slice(0, 40) || "Friend";
 
 // packages/protocol/dist/handshake.js
+var proofOf = (token, side, transcript) => hmac(Buffer.from(token, "base64url"), Buffer.concat([Buffer.from(`${side}\0`), transcript]));
+var isProof = (given, expected) => typeof given === "string" && safeEqual(expected, Buffer.from(given, "base64url"));
+var OTHER_VERSION = "You and your friend have different versions of DuoMorph. Update the plugin on both computers.";
 var transcriptOf = (guestHello2, hostHello2) => sha256(Buffer.concat([sha256(guestHello2), sha256(hostHello2)]));
 var parse = (bytes) => {
   const value = JSON.parse(bytes.toString());
@@ -350,15 +279,16 @@ var needText = (...values) => {
   if (!values.every((v) => typeof v === "string" && v.length > 0 && v.length <= 128))
     throw new Error("bad handshake");
 };
-function guestHello(identity, room, hostKey) {
+function guestHello(identity, room) {
   const eph = createEphemeral();
   const hello = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, room, key: identity.publicKey, eph: eph.publicKey }));
-  return { hello, ephemeral: eph.privateKey, room, hostKey };
+  return { hello, ephemeral: eph.privateKey, room };
 }
-function hostHello(identity, room, guestBytes) {
+var hostRefusal = (error) => Buffer.from(JSON.stringify({ error: error.message.slice(0, 300) }));
+function hostHello(identity, room, token, guestBytes) {
   const guest = parse(guestBytes);
   if (guest.v !== PROTOCOL_VERSION)
-    throw new Error("the other side runs a different protocol version");
+    throw new Error(OTHER_VERSION);
   needText(guest.room, guest.key, guest.eph);
   if (guest.room !== room)
     throw new Error("unknown room");
@@ -366,32 +296,39 @@ function hostHello(identity, room, guestBytes) {
   const core = JSON.stringify({ v: PROTOCOL_VERSION, key: identity.publicKey, eph: eph.publicKey });
   const transcript = transcriptOf(guestBytes, core);
   return {
-    hello: Buffer.from(JSON.stringify({ core, sig: sign(identity, "handshake-host", transcript) })),
+    hello: Buffer.from(JSON.stringify({
+      core,
+      sig: sign(identity, "handshake-host", transcript),
+      proof: proofOf(token, "host", transcript).toString("base64url")
+    })),
     channel: createChannel(eph.privateKey, guest.eph, transcript, "host"),
     transcript,
     guestKey: guest.key
   };
 }
-function guestAuth(identity, start, hostBytes, name, token) {
+function guestAuth(identity, start, hostBytes, name, allow) {
   const outer = parse(hostBytes);
+  if (typeof outer.error === "string")
+    throw new Error(cleanText(outer.error));
   if (typeof outer.core !== "string")
     throw new Error("bad handshake");
   needText(outer.sig);
   const host = parse(Buffer.from(outer.core));
   if (host.v !== PROTOCOL_VERSION)
-    throw new Error("the other side runs a different protocol version");
+    throw new Error(OTHER_VERSION);
   needText(host.key, host.eph);
   const transcript = transcriptOf(start.hello, outer.core);
-  if (host.key !== start.hostKey || !verify(host.key, "handshake-host", transcript, outer.sig)) {
-    throw new Error("the host is not who the invite says it is");
+  const isKnown = allow.pinnedKey ? allow.pinnedKey === host.key : isProof(outer.proof, proofOf(allow.token, "host", transcript));
+  if (!isKnown || !verify(host.key, "handshake-host", transcript, outer.sig)) {
+    throw new Error("Someone else answered in place of your friend, so nothing was sent. Make a new code.");
   }
   const channel = createChannel(start.ephemeral, host.eph, transcript, "guest");
   const auth = channel.seal(Buffer.from(JSON.stringify({
     sig: sign(identity, "handshake-guest", transcript),
-    proof: token && hmac(Buffer.from(token, "base64url"), transcript).toString("base64url"),
+    proof: proofOf(allow.token, "guest", transcript).toString("base64url"),
     name: cleanName(name)
   })));
-  return { channel, auth };
+  return { channel, auth, hostKey: host.key };
 }
 function hostVerify(step, authBytes, allow) {
   const auth = parse(step.channel.open(authBytes));
@@ -400,177 +337,15 @@ function hostVerify(step, authBytes, allow) {
     throw new Error("bad guest signature");
   if (allow.pinnedKey) {
     if (allow.pinnedKey !== step.guestKey)
-      throw new Error("this room already has two people");
-    return { name: cleanName(auth.name), usedToken: false };
+      throw new Error("This room already has two people. Ask for a new code.");
+    return { name: cleanName(auth.name) };
   }
-  if (!allow.token || typeof auth.proof !== "string")
-    throw new Error("a valid invite is needed");
-  const expected = hmac(Buffer.from(allow.token, "base64url"), step.transcript);
-  if (!safeEqual(expected, Buffer.from(auth.proof, "base64url")))
-    throw new Error("a valid invite is needed");
-  return { name: cleanName(auth.name), usedToken: true };
+  if (!allow.token)
+    throw new Error("This code has expired. Ask your friend to type /room create again.");
+  if (!isProof(auth.proof, proofOf(allow.token, "guest", step.transcript)))
+    throw new Error("This code does not open this room.");
+  return { name: cleanName(auth.name) };
 }
-
-// packages/daemon/dist/link.js
-var MAX_FRAME = 1 << 20;
-var HANDSHAKE_MS = 5e3;
-var CONNECT_MS = 4e3;
-var PING_MS = 1e4;
-function isPrivateAddress(address) {
-  const [a, b] = address.replace(/^::ffff:/, "").split(".").map(Number);
-  return a === 10 || a === 127 || a === 192 && b === 168 || a === 172 && b >= 16 && b <= 31 || a === 169 && b === 254 || a === 100 && b >= 64 && b <= 127;
-}
-function localAddresses() {
-  const only = process.env.ROOM_LISTEN_HOST;
-  if (only)
-    return [only];
-  const found = Object.values(networkInterfaces()).flat().flatMap((i) => i && i.family === "IPv4" && !i.internal && isPrivateAddress(i.address) ? [i.address] : []);
-  const rank = (address) => address.startsWith("100.") ? 0 : 1;
-  return found.sort((x, y) => rank(x) - rank(y)).slice(0, 16);
-}
-async function reachable(addresses) {
-  const answers = await Promise.all(addresses.map((address) => new Promise((resolve) => {
-    const socket = connect(address);
-    const done = (ok) => {
-      clearTimeout(timer);
-      socket.destroy();
-      resolve(ok);
-    };
-    const timer = setTimeout(() => done(false), CONNECT_MS);
-    socket.once("connect", () => done(true)).once("error", () => done(false));
-  })));
-  return addresses.filter((_, i) => answers[i]);
-}
-function frames(socket) {
-  let buffer = Buffer.alloc(0);
-  const ready = [];
-  let waiting = null;
-  let failure = null;
-  const fail = (error) => {
-    failure ??= error;
-    waiting?.reject(failure);
-    waiting = null;
-    socket.destroy();
-  };
-  socket.on("data", (chunk) => {
-    buffer = Buffer.concat([buffer, chunk]);
-    while (buffer.length >= 4) {
-      const size = buffer.readUInt32BE(0);
-      if (size > MAX_FRAME || ready.length > 256)
-        return fail(new Error("too much data"));
-      if (buffer.length < 4 + size)
-        break;
-      const frame = buffer.subarray(4, 4 + size);
-      buffer = buffer.subarray(4 + size);
-      if (waiting) {
-        waiting.resolve(frame);
-        waiting = null;
-      } else
-        ready.push(frame);
-    }
-  });
-  socket.on("error", fail);
-  socket.on("close", () => fail(new Error("connection closed")));
-  return {
-    next: () => new Promise((resolve, reject) => {
-      const frame = ready.shift();
-      if (frame)
-        resolve(frame);
-      else if (failure)
-        reject(failure);
-      else
-        waiting = { resolve, reject };
-    }),
-    send(data) {
-      const head = Buffer.alloc(4);
-      head.writeUInt32BE(data.length);
-      socket.write(Buffer.concat([head, data]));
-    }
-  };
-}
-function run(socket, io, channel, identity, room, peerKey, peerName, events) {
-  const link = {
-    peerKey,
-    peerName,
-    send(type, payload) {
-      const { message, bytes } = createMessage(identity, room, type, payload);
-      io.send(channel.seal(bytes));
-      return message;
-    },
-    close: () => void socket.end()
-  };
-  socket.setTimeout(PING_MS * 3, () => socket.destroy());
-  const pinger = setInterval(() => link.send("ping", {}), PING_MS);
-  void (async () => {
-    try {
-      events.up(link);
-      for (; ; ) {
-        const message = readMessage(channel.open(await io.next()), { from: peerKey, room });
-        if (message && message.type !== "ping")
-          events.message(link, message);
-      }
-    } catch {
-    } finally {
-      clearInterval(pinger);
-      socket.destroy();
-      events.down(link);
-    }
-  })();
-}
-function listen(identity, rules, port, events) {
-  let pending = 0;
-  const server = createServer2((socket) => {
-    if (!isPrivateAddress(socket.remoteAddress ?? "") || pending >= 8)
-      return void socket.destroy();
-    pending++;
-    const timer = setTimeout(() => socket.destroy(), HANDSHAKE_MS);
-    const io = frames(socket);
-    void (async () => {
-      try {
-        const step = hostHello(identity, rules.room, await io.next());
-        io.send(step.hello);
-        const { name } = hostVerify(step, await io.next(), rules.allow());
-        rules.accepted(step.guestKey, name);
-        io.send(step.channel.seal(Buffer.from(JSON.stringify({ ok: true, name: rules.name() }))));
-        run(socket, io, step.channel, identity, rules.room, step.guestKey, name, events);
-      } catch {
-        socket.destroy();
-      } finally {
-        clearTimeout(timer);
-        pending--;
-      }
-    })();
-  });
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, process.env.ROOM_LISTEN_HOST ?? "0.0.0.0", () => resolve(server));
-  });
-}
-async function dial(identity, to, events) {
-  const socket = connect(to.address);
-  const io = frames(socket);
-  const timer = setTimeout(() => socket.destroy(), HANDSHAKE_MS);
-  try {
-    const start = guestHello(identity, to.room, to.hostKey);
-    io.send(start.hello);
-    const { channel, auth } = guestAuth(identity, start, await io.next(), to.name, to.token);
-    io.send(auth);
-    const reply = JSON.parse(channel.open(await io.next()).toString());
-    if (reply?.ok !== true || typeof reply.name !== "string")
-      throw new Error("the host refused");
-    run(socket, io, channel, identity, to.room, to.hostKey, reply.name, events);
-  } catch (error) {
-    socket.destroy();
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-// packages/daemon/dist/room.js
-import { randomUUID as randomUUID2 } from "node:crypto";
-import { appendFileSync, mkdirSync as mkdirSync2, rmSync as rmSync2 } from "node:fs";
-import path4 from "node:path";
 
 // packages/daemon/dist/command.js
 var COMMIT_FORM = 'Run it as its own command, exactly like: git commit -m "message". Stage files first in a separate command.';
@@ -662,13 +437,15 @@ function readGitCommand(command, aliases = []) {
 // packages/daemon/dist/git.js
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
-import path3 from "node:path";
+import path2 from "node:path";
 var EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 var UNBORN = "unborn";
-function git(cwd, ...args) {
+var git = (cwd, ...args) => run(2e4, cwd, args);
+var gitSlow = (cwd, ...args) => run(10 * 6e4, cwd, args);
+function run(timeout, cwd, args) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("GIT_")));
   return new Promise((resolve, reject) => {
-    execFile("git", ["-C", cwd, ...args], { encoding: "buffer", maxBuffer: 32 << 20, windowsHide: true, timeout: 2e4, env: { ...env, GIT_OPTIONAL_LOCKS: "0" } }, (error, stdout, stderr) => error ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout));
+    execFile("git", ["-C", cwd, ...args], { encoding: "buffer", maxBuffer: 32 << 20, windowsHide: true, timeout, env: { ...env, GIT_OPTIONAL_LOCKS: "0" } }, (error, stdout, stderr) => error ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout));
   });
 }
 var line = async (cwd, ...args) => (await git(cwd, ...args)).toString().trim();
@@ -676,12 +453,22 @@ var lines = async (cwd, ...args) => (await line(cwd, ...args)).split(/\r?\n/).fi
 var list = async (cwd, ...args) => (await git(cwd, ...args)).toString().split("\0").filter(Boolean);
 async function findRepo(cwd) {
   try {
-    const top = await line(cwd, "rev-parse", "--show-toplevel");
-    const common = await line(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    const [top, common] = await lines(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir");
     return { top: realpathSync.native(top), common: realpathSync.native(common) };
   } catch {
     return null;
   }
+}
+async function projectIds(top) {
+  const [roots, urls] = await Promise.all([
+    lines(top, "rev-list", "--max-parents=0", "HEAD").catch(() => []),
+    lines(top, "config", "--get-regexp", String.raw`^remote\..*\.url$`).catch(() => [])
+  ]);
+  const places = urls.flatMap((l) => {
+    const place = /^\S+\s+(?:\w+:\/\/)?(?:[^@/]*@)?([^/:]+\.[^/:]+)(?::\d+)?[/:](.+?)(?:\.git)?\/?$/.exec(l);
+    return place ? [`${place[1]}/${place[2]}`.toLowerCase()] : [];
+  });
+  return [...roots.slice(0, 10), ...places.slice(0, 10)].map((id2) => sha256(`duomorph/project\0${id2}`).toString("hex"));
 }
 var DIFF = [
   "-c",
@@ -703,6 +490,18 @@ async function change(top, head, range) {
   return { head, diff, diffHash: sha256(diff).toString("hex"), files };
 }
 var headOf = (top) => line(top, "rev-parse", "--verify", "HEAD").catch(() => UNBORN);
+var commitAt = (top, ref) => line(top, "rev-parse", "--verify", "-q", `${ref}^{commit}`).catch(() => null);
+var exists = (top, commit) => git(top, "cat-file", "-e", `${commit}^{commit}`).then(() => true, () => false);
+var isAncestor = (top, old, young) => git(top, "merge-base", "--is-ancestor", old, young).then(() => true, () => false);
+var parentsOf = async (top, commit) => (await line(top, "rev-list", "--parents", "-n", "1", commit)).split(" ").slice(1);
+async function mergeOf(top, a, b) {
+  try {
+    return { isClean: true, tree: (await lines(top, "merge-tree", "--write-tree", "--no-messages", a, b))[0], files: [] };
+  } catch {
+    const both = await Promise.all([[b, a], [a, b]].map(([x, y]) => list(top, "diff", "--name-only", "--no-renames", "-z", `${x}...${y}`)));
+    return { isClean: false, tree: "", files: both[0].filter((f) => both[1].includes(f)) };
+  }
+}
 var branchOf = (top) => line(top, "symbolic-ref", "--short", "HEAD").catch(() => "");
 async function stagedChange(top) {
   const head = await headOf(top);
@@ -714,7 +513,7 @@ async function editedSinceStaged(top, files) {
 }
 async function lastCommit(top) {
   const [oid, ...parents] = (await line(top, "rev-list", "--parents", "-n", "1", "HEAD")).split(" ");
-  if (!oid || parents.length > 1)
+  if (!oid)
     return null;
   const { diffHash } = await change(top, oid, [parents[0] ?? EMPTY_TREE, oid]);
   return { parent: parents[0] ?? UNBORN, diffHash, oid };
@@ -739,31 +538,782 @@ async function gatedAliases(top) {
 }
 var isIgnored = (top, file) => git(top, "check-ignore", "-q", "--", file).then(() => true, () => false);
 function realPath(full) {
-  for (let dir = full; ; dir = path3.dirname(dir)) {
+  for (let dir = full; ; dir = path2.dirname(dir)) {
     try {
-      return path3.join(realpathSync.native(dir), path3.relative(dir, full));
+      return path2.join(realpathSync.native(dir), path2.relative(dir, full));
     } catch {
-      if (dir === path3.dirname(dir))
+      if (dir === path2.dirname(dir))
         return full;
     }
   }
 }
 function repoPath(top, cwd, file) {
-  const relative = path3.relative(realPath(path3.resolve(top)), realPath(path3.resolve(cwd, file)));
-  if (relative === ".." || relative.startsWith(".." + path3.sep) || path3.isAbsolute(relative))
+  const relative = path2.relative(realPath(path2.resolve(top)), realPath(path2.resolve(cwd, file)));
+  if (relative === ".." || relative.startsWith(".." + path2.sep) || path2.isAbsolute(relative))
     return null;
-  return relative.split(path3.sep).join("/").normalize("NFC") || ".";
+  return relative.split(path2.sep).join("/").normalize("NFC") || ".";
 }
 
+// packages/daemon/dist/link.js
+var HANDSHAKE_MS = 1e4;
+var PING_MS = 3e4;
+var FIRST_RETRY_MS = 500;
+var LAST_RETRY_MS = 15e3;
+var isNearby = (host) => /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(host);
+var relayUrl = (relay, kind) => `${kind}${isNearby(relay) ? "" : "s"}://${relay}`;
+async function isRelay(relay) {
+  try {
+    const response = await fetch(`${relayUrl(relay, "http")}/`, { signal: AbortSignal.timeout(8e3) });
+    return response.ok && (await response.text()).startsWith("DuoMorph relay");
+  } catch {
+    return false;
+  }
+}
+function inbox() {
+  const ready = [];
+  let waiting = null;
+  let failure = null;
+  let take = null;
+  return {
+    push(data) {
+      if (take)
+        return take(data);
+      if (waiting)
+        waiting.resolve(data);
+      else if (ready.length < 1e3)
+        ready.push(data);
+      waiting = null;
+    },
+    fail(error) {
+      failure ??= error;
+      waiting?.reject(failure);
+      waiting = null;
+    },
+    /** At once, since the last message can be followed directly by the end of the connection. */
+    flow(handler) {
+      take = handler;
+      for (const data of ready.splice(0))
+        handler(data);
+    },
+    next: () => new Promise((resolve, reject) => {
+      const data = ready.shift();
+      if (data)
+        resolve(data);
+      else if (failure)
+        reject(failure);
+      else
+        waiting = { resolve, reject };
+    })
+  };
+}
+async function asHost(identity, place, next, send) {
+  let step;
+  try {
+    step = hostHello(identity, place.room, place.token, await next());
+  } catch (error) {
+    send(hostRefusal(error));
+    throw error;
+  }
+  send(step.hello);
+  const reply = (value) => send(step.channel.seal(Buffer.from(JSON.stringify(value))));
+  try {
+    const { name } = hostVerify(step, await next(), place.allow());
+    reply({ ok: true, name: place.name() });
+    return { channel: step.channel, peerKey: step.guestKey, peerName: name };
+  } catch (error) {
+    reply({ ok: false, reason: error.message });
+    throw error;
+  }
+}
+async function asGuest(identity, place, next, send) {
+  const start = guestHello(identity, place.room);
+  send(start.hello);
+  const { channel, auth, hostKey } = guestAuth(identity, start, await next(), place.name(), {
+    token: place.token,
+    pinnedKey: place.allow().pinnedKey
+  });
+  send(auth);
+  const reply = JSON.parse(channel.open(await next()).toString());
+  if (reply?.ok !== true || typeof reply.name !== "string")
+    throw new Error(typeof reply?.reason === "string" ? reply.reason : "Your friend’s side refused.");
+  return { channel, peerKey: hostKey, peerName: reply.name };
+}
+function meet(identity, place, events) {
+  let isClosed = false;
+  let retry;
+  let failures = 0;
+  let drop = () => {
+  };
+  const open = () => {
+    const ws = new WebSocket(`${relayUrl(place.relay, "ws")}/v2/${place.room}/${place.role}`);
+    ws.binaryType = "arraybuffer";
+    const box = inbox();
+    let link = null;
+    let isDone = false;
+    let heardAt = Date.now();
+    let handshake;
+    const finish = () => {
+      if (isDone)
+        return;
+      isDone = true;
+      clearInterval(pinger);
+      clearTimeout(handshake);
+      box.fail(new Error("the connection closed"));
+      ws.close();
+      if (link)
+        events.down(link);
+      if (isClosed)
+        return;
+      const wait = Math.min(LAST_RETRY_MS, FIRST_RETRY_MS * 2 ** failures++);
+      retry = setTimeout(open, wait * (0.75 + Math.random() / 2));
+    };
+    const pinger = setInterval(() => {
+      if (Date.now() - heardAt > PING_MS * 2.5)
+        finish();
+      else if (ws.readyState === WebSocket.OPEN)
+        ws.send("ping");
+    }, PING_MS);
+    drop = finish;
+    const send = (data) => {
+      if (!isDone)
+        ws.send(new Uint8Array(data));
+    };
+    const talk = async () => {
+      handshake = setTimeout(finish, HANDSHAKE_MS);
+      let met;
+      try {
+        met = await (place.role === "host" ? asHost : asGuest)(identity, place, box.next, send);
+      } catch (error) {
+        if (!isDone)
+          events.trouble("refused", error.message);
+        setTimeout(finish, 300);
+        return;
+      }
+      clearTimeout(handshake);
+      if (isDone)
+        return;
+      const { channel, peerKey, peerName } = met;
+      failures = 0;
+      const up2 = { peerKey, peerName, post: (bytes) => send(channel.seal(bytes)) };
+      link = up2;
+      events.up(up2);
+      box.flow((data) => {
+        if (isDone)
+          return;
+        try {
+          const message = readMessage(channel.open(data), { from: peerKey, room: place.room });
+          if (message)
+            events.message(up2, message);
+        } catch {
+          finish();
+        }
+      });
+    };
+    ws.onopen = () => events.trouble("waiting");
+    ws.onmessage = ({ data }) => {
+      heardAt = Date.now();
+      if (data === "ready")
+        void talk();
+      else if (data === "again")
+        finish();
+      else if (typeof data !== "string")
+        box.push(Buffer.from(data));
+    };
+    ws.onerror = () => {
+      if (ws.readyState !== WebSocket.OPEN && Date.now() - heardAt < 6e4 && !link && !isDone)
+        events.trouble("no relay");
+      finish();
+    };
+    ws.onclose = finish;
+  };
+  open();
+  return {
+    close() {
+      isClosed = true;
+      clearTimeout(retry);
+      drop();
+    }
+  };
+}
+
+// packages/daemon/dist/share.js
+import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
+import { closeSync, existsSync, lstatSync, mkdirSync as mkdirSync2, openSync, readdirSync, readFileSync as readFileSync2, readSync, realpathSync as realpathSync2, rmSync, statSync, writeSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import path3 from "node:path";
+var MAX_PACK = 100 << 20;
+var WINDOW = 4;
+var PATIENCE_MS = 2e4;
+var PRIVATE = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|jks|keystore))$/i;
+var QUIETLY = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "merge.autoStash=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+var samePlace = (a, b) => path3.relative(a, b) === "";
+var size = (bytes) => bytes < 1 << 20 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1 << 20)).toFixed(1)} MB`;
+var few = (names) => names.length > 4 ? `${names.slice(0, 4).join(", ")} and ${names.length - 4} more` : names.join(", ");
+var refOf = (branch) => `refs/remotes/duomorph/${branch}`;
+function folderName(name) {
+  const plain = cleanText(name).normalize("NFC").replace(/[^\p{L}\p{N} ._-]/gu, "-").replace(/^[. -]+|[. ]+$/g, "").slice(0, 60).replace(/[. ]+$/, "");
+  return !plain || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(plain) ? `project-${plain || "copy"}` : plain;
+}
+var Share = class {
+  dir;
+  room;
+  home;
+  sending = null;
+  getting = null;
+  /** Something new was committed while a pack was on its way. */
+  isMore = false;
+  /** The friend lacks what the last pack was built on, so the next one holds everything. */
+  isWhole = false;
+  waiting = null;
+  told = "";
+  isRetrying = false;
+  held = /* @__PURE__ */ new Set();
+  line = Promise.resolve();
+  constructor(dir, room, home = homedir2()) {
+    this.dir = dir;
+    this.room = room;
+    this.home = home;
+    this.reset();
+  }
+  get shared() {
+    return this.room.file?.shared ?? null;
+  }
+  get folder() {
+    return path3.join(this.dir, "packs");
+  }
+  reset() {
+    this.sending = this.getting = this.waiting = null;
+    this.isMore = this.isWhole = false;
+    this.told = "";
+    this.held.clear();
+    rmSync(this.folder, { recursive: true, force: true });
+  }
+  view() {
+    const s = this.shared;
+    const pack = this.getting ?? this.sending;
+    if (!s && !pack)
+      return null;
+    const done = this.getting?.at ?? this.sending?.asked ?? 0;
+    return {
+      name: s?.name ?? folderName(pack.offer.name),
+      folder: s?.top ?? null,
+      branch: s?.branch ?? pack.offer.branch,
+      waiting: this.waiting,
+      moving: pack && pack.offer.size ? { isMine: pack === this.sending, percent: Math.floor(done / pack.offer.size * 100) } : null
+    };
+  }
+  /** Some people keep their whole home folder in git. That is no project, and folders in it are not a part of one. */
+  isHome(top) {
+    const from = path3.relative(top, realpathSync2.native(this.home));
+    return !from.startsWith("..") && !path3.isAbsolute(from);
+  }
+  /** One thing at a time in the project. */
+  inTurn(run3) {
+    const done = this.line.then(run3);
+    this.line = done.catch(() => {
+    });
+    return done;
+  }
+  // ---- giving
+  /** The person wants the friend to have this project. */
+  async begin(cwd) {
+    const f = this.room.file;
+    const repo = await findRepo(cwd);
+    if (!repo || this.isHome(repo.top) && !samePlace(repo.top, realpathSync2.native(cwd)))
+      throw new Error("This folder is not a git project yet, and only committed files can be shared. Ask your Claude to make it one and commit the files, then try again.");
+    const { top } = repo;
+    if (this.isHome(top))
+      throw new Error("This would share your whole home folder. Open the folder of the project first.");
+    const [branch, head] = [await branchOf(top), await headOf(top)];
+    if (head === UNBORN)
+      throw new Error("Nothing is committed here yet, and only committed files can be shared. Commit first, then try again.");
+    if (!branch)
+      throw new Error("This project is not on a branch right now. Switch to one first.");
+    if (await line(top, "rev-parse", "--is-shallow-repository") === "true")
+      throw new Error("This copy has only a part of its history. Run git fetch --unshallow first.");
+    const bytes = Number(await line(top, "rev-list", "--disk-usage", "--objects", head).catch(() => 0));
+    const known = await this.known(top, branch);
+    if (bytes > MAX_PACK && !known.length)
+      throw new Error(tooBig(bytes));
+    const before = f.shared;
+    const isSame = before && samePlace(before.top, top) && before.branch === branch;
+    if (!isSame)
+      this.dropSending();
+    this.isMore = true;
+    const name = isSame ? before.name : folderName(path3.basename(top));
+    f.shared = { name, top, branch, theirs: isSame ? before.theirs : "", isDue: true };
+    f.isShareOff = false;
+    this.waiting = null;
+    this.room.save();
+    const [status2, files] = [await list(top, "status", "--porcelain", "-z"), await list(top, "ls-files", "-z")];
+    void this.send();
+    return { name, branch, bytes, changed: status2.length, secrets: files.filter((p) => PRIVATE.test(p)) };
+  }
+  /** This side stops giving and taking. Both copies stay as they are. */
+  end() {
+    this.reset();
+    this.room.file.shared = null;
+    this.room.file.isShareOff = true;
+    this.room.save();
+  }
+  /** A commit both Claudes agreed on was made here. */
+  async committed(top) {
+    const s = this.shared;
+    if (!s)
+      return;
+    const [mine, theirs] = [await findRepo(top), await findRepo(s.top)];
+    if (!mine || mine.common !== theirs?.common || await branchOf(top) !== s.branch)
+      return;
+    this.due();
+  }
+  due() {
+    const s = this.shared;
+    if (!s)
+      return;
+    s.isDue = true;
+    this.isMore = true;
+    this.room.save();
+    void this.send();
+  }
+  /** The connection is there again, or the person no longer pauses. */
+  resume() {
+    if (this.sending && this.room.file?.sharing)
+      this.room.post("pack.offer", this.sending.offer);
+    else
+      void this.send();
+  }
+  send() {
+    return this.inTurn(() => this.sendNow()).catch((error) => {
+      this.dropSending();
+      if (this.shared)
+        this.shared.isDue = false;
+      this.room.note(`The project could not be sent: ${error.message}`);
+      this.room.save();
+    });
+  }
+  dropSending() {
+    if (this.sending)
+      rmSync(this.sending.file, { force: true });
+    this.sending = null;
+    this.isMore = false;
+  }
+  /** What the friend has for certain, as far as it is here too. */
+  async known(top, branch) {
+    if (this.isWhole)
+      return [];
+    const f = this.room.file;
+    const maybe2 = [f.shared?.theirs, f.peer?.head, await commitAt(top, refOf(branch))];
+    const found = await Promise.all([...new Set(maybe2)].map(async (c) => c && /^[0-9a-f]{40,64}$/.test(c) && await exists(top, c) ? c : null));
+    return found.filter((c) => c !== null);
+  }
+  async sendNow() {
+    const f = this.room.file;
+    const s = f?.shared;
+    if (!s?.isDue || this.sending || !f.sharing || !this.room.isLinked)
+      return;
+    this.isMore = false;
+    const ref = `refs/heads/${s.branch}`;
+    const [tip, known, ids] = await Promise.all([commitAt(s.top, ref), this.known(s.top, s.branch), projectIds(s.top)]);
+    let head = tip;
+    if (!head)
+      throw new Error(`The branch ${s.branch} is not in ${s.top} any more.`);
+    const not = known.map((c) => `^${c}`);
+    const isNews = (await lines(s.top, "rev-list", "--max-count=1", head, ...not)).length > 0;
+    const id2 = randomUUID2();
+    mkdirSync2(this.folder, { recursive: true, mode: 448 });
+    const file = path3.join(this.folder, id2);
+    if (isNews) {
+      await gitSlow(s.top, "bundle", "create", "-q", file, ref, ...not);
+      head = (await lines(s.top, "bundle", "list-heads", file))[0].split(" ")[0];
+    }
+    const bytes = isNews ? statSync(file).size : 0;
+    if (bytes > MAX_PACK) {
+      rmSync(file, { force: true });
+      throw new Error(tooBig(bytes));
+    }
+    const hash2 = createHash2("sha256").update(isNews ? readFileSync2(file) : "").digest("hex");
+    if (this.shared !== s)
+      return rmSync(file, { force: true });
+    const offer = {
+      id: id2,
+      name: s.name,
+      branch: s.branch,
+      head,
+      ids,
+      size: bytes,
+      hash: hash2,
+      isPart: not.length > 0
+    };
+    const sending = { offer, file, asked: 0, isAnswered: false };
+    this.sending = sending;
+    const commits = isNews ? await lines(s.top, "log", "--format=%h %s", "--max-count=50", head, ...not) : [];
+    if (isNews)
+      this.room.log("project", `${offer.name}, branch ${s.branch}, ${size(bytes)}, with everything in these commits (the newest 50 at most):
+${commits.join("\n")}`);
+    this.room.post("pack.offer", offer);
+    this.room.save();
+    setTimeout(() => {
+      if (this.sending === sending && !sending.isAnswered && this.room.isLinked)
+        this.room.note(`${this.room.friend}'s computer does not answer about the project. It may need the newest version of DuoMorph.`);
+    }, PATIENCE_MS).unref();
+  }
+  give({ id: id2, at }) {
+    const s = this.sending;
+    if (s?.offer.id !== id2 || !this.room.file?.sharing || at >= s.offer.size)
+      return;
+    s.isAnswered = true;
+    s.asked = Math.max(s.asked, at);
+    const piece = Buffer.alloc(Math.min(PACK_PIECE, s.offer.size - at));
+    const file = openSync(s.file, "r");
+    try {
+      readSync(file, piece, 0, piece.length, at);
+    } finally {
+      closeSync(file);
+    }
+    this.room.post("pack.data", { id: id2, at, data: piece.toString("base64") });
+  }
+  answered({ id: id2, status: status2, reason: reason2 }) {
+    const s = this.shared;
+    if (this.sending?.offer.id !== id2 || !s)
+      return;
+    const { friend } = this.room;
+    this.sending.isAnswered = true;
+    if (status2 === "held")
+      return this.room.note(`${friend} has to type /room allow before the project goes over.`);
+    const { head } = this.sending.offer;
+    const isMore = this.isMore;
+    this.dropSending();
+    if (status2 === "part" && !this.isWhole) {
+      this.isWhole = true;
+      return void this.send();
+    }
+    this.isWhole = false;
+    s.isDue = isMore;
+    if (status2 === "ok") {
+      if (!s.theirs)
+        this.room.note(`${friend} has the project ${s.name} now. Commits both Claudes agree on go to the other copy by themselves.`);
+      s.theirs = head;
+    } else if (status2 === "off") {
+      this.room.file.shared = null;
+      this.room.note(`${friend} has turned sharing off, so the two copies no longer follow each other.`);
+    } else
+      this.room.note(`${friend}'s side could not take the project: ${cleanText(reason2)}`);
+    this.room.save();
+    if (s.isDue)
+      void this.send();
+  }
+  // ---- taking
+  offered(offer) {
+    const f = this.room.file;
+    if (f.isShareOff)
+      return this.answer(offer.id, "off");
+    const { getting } = this;
+    if (getting?.offer.id === offer.id) {
+      getting.asked = getting.at;
+      return this.ask();
+    }
+    if (this.held.has(offer.id))
+      return;
+    const run3 = () => {
+      this.held.delete(offer.id);
+      void this.inTurn(() => this.take(offer)).catch((error) => this.fail(offer, error));
+    };
+    const what = offer.isPart ? "new commits for" : "a copy of";
+    if (!this.room.whenAllowed(`${this.room.friend} wants to send you ${what} the project ${folderName(offer.name)} (${size(offer.size)}).`, run3)) {
+      this.held.add(offer.id);
+      this.answer(offer.id, "held");
+    }
+  }
+  answer(id2, status2, reason2 = "") {
+    this.room.post("pack.result", { id: id2, status: status2, reason: reason2.slice(0, 1e3) });
+  }
+  fail(offer, error) {
+    this.dropGetting();
+    this.answer(offer.id, "no", "it did not work on that computer");
+    this.room.note(`The project ${folderName(offer.name)} could not be taken over: ${error.message}`);
+  }
+  dropGetting() {
+    if (this.getting)
+      rmSync(this.getting.file, { force: true });
+    this.getting = null;
+  }
+  async take(offer) {
+    if (!this.room.file)
+      return;
+    if (offer.size > MAX_PACK)
+      throw new Error(tooBig(offer.size));
+    if (!/^[0-9a-f]{40,64}$/.test(offer.head))
+      throw new Error("It has no valid commit.");
+    await git(this.home, "check-ref-format", `refs/heads/${offer.branch}`).catch(async () => {
+      await git(this.home, "--version").catch(() => {
+        throw new Error("Git is not installed on this computer. Get it from git-scm.com, then ask your friend to share again.");
+      });
+      throw new Error("Its branch has no valid name.");
+    });
+    this.dropGetting();
+    const top = await this.copyOf(offer);
+    if (top && await exists(top, offer.head))
+      return this.taken(offer, top, null);
+    if (!offer.size || !top && offer.isPart)
+      return this.answer(offer.id, "part");
+    mkdirSync2(this.folder, { recursive: true, mode: 448 });
+    const file = path3.join(this.folder, `in-${randomUUID2()}`);
+    this.getting = { offer, top, file, at: 0, asked: 0, hash: createHash2("sha256") };
+    if (!top)
+      this.room.note(`${this.room.friend} is sending you the project ${folderName(offer.name)} (${size(offer.size)}).`);
+    this.ask();
+  }
+  ask() {
+    const g = this.getting;
+    for (; g.asked < Math.min(g.offer.size, g.at + WINDOW * PACK_PIECE); g.asked += PACK_PIECE)
+      this.room.post("pack.want", { id: g.offer.id, at: g.asked });
+  }
+  got({ id: id2, at, data }) {
+    const g = this.getting;
+    if (g?.offer.id !== id2 || at !== g.at || at === g.offer.size)
+      return;
+    const piece = Buffer.from(data, "base64");
+    try {
+      if (piece.length !== Math.min(PACK_PIECE, g.offer.size - at))
+        throw new Error("It did not arrive intact.");
+      const file = openSync(g.file, "a", 384);
+      try {
+        writeSync(file, piece);
+      } finally {
+        closeSync(file);
+      }
+      g.hash.update(piece);
+      g.at += piece.length;
+      if (g.at < g.offer.size)
+        return this.ask();
+      if (g.hash.digest("hex") !== g.offer.hash)
+        throw new Error("It did not arrive intact.");
+    } catch (error) {
+      return this.fail(g.offer, error);
+    }
+    void this.inTurn(async () => {
+      if (this.getting !== g)
+        return;
+      await this.taken(g.offer, g.top, g.file);
+      this.dropGetting();
+    }).catch((error) => this.fail(g.offer, error));
+  }
+  /** The copy of this project that is already here. */
+  async copyOf(offer) {
+    const f = this.room.file;
+    const name = folderName(offer.name);
+    for (const place of [f.shared?.top, f.cwd, path3.join(f.cwd, name), path3.join(this.home, "duomorph", name)]) {
+      const repo = place && existsSync(place) ? await findRepo(place) : null;
+      if (repo && (await projectIds(repo.top)).some((id2) => offer.ids.includes(id2)))
+        return repo.top;
+    }
+    return null;
+  }
+  /** Where a new copy goes: in the folder the session is in, so that Claude can work there at once. */
+  newPlace(name) {
+    const f = this.room.file;
+    if (!f.guard && existsSync(f.cwd) && readdirSync(f.cwd).length === 0)
+      return f.cwd;
+    const base = f.repo && !this.isHome(f.repo.top) || !existsSync(f.cwd) ? path3.join(this.home, "duomorph") : f.cwd;
+    for (let i = 1; ; i++) {
+      const place = path3.join(base, i === 1 ? name : `${name}-${i}`);
+      if (!existsSync(place))
+        return place;
+    }
+  }
+  async taken(offer, found, pack) {
+    const f = this.room.file;
+    if (!f)
+      return;
+    const ref = refOf(offer.branch);
+    let top = found;
+    const isMade = !top;
+    if (!top) {
+      top = this.newPlace(folderName(offer.name));
+      const isFolderMade = !existsSync(top);
+      try {
+        mkdirSync2(top, { recursive: true });
+        await git(top, "init", "-q");
+        await git(top, "symbolic-ref", "HEAD", `refs/heads/${offer.branch}`);
+        await this.fetch(top, pack, offer);
+        if (!await line(top, "config", "user.email").catch(() => "")) {
+          await git(top, "config", "user.name", f.name);
+          await git(top, "config", "user.email", "friend@duomorph.invalid");
+        }
+      } catch (error) {
+        rmSync(isFolderMade ? top : path3.join(top, ".git"), { recursive: true, force: true });
+        throw error;
+      }
+      top = (await findRepo(top)).top;
+    } else if (pack) {
+      try {
+        await this.fetch(top, pack, offer);
+      } catch (error) {
+        if (offer.isPart)
+          return this.answer(offer.id, "part");
+        throw error;
+      }
+    } else
+      await git(top, "update-ref", ref, offer.head);
+    const before = f.shared;
+    const isSame = before !== null && before !== void 0 && samePlace(before.top, top) && before.branch === offer.branch;
+    f.shared = { name: folderName(offer.name), top, branch: offer.branch, theirs: offer.head, isDue: isSame && before.isDue };
+    if (!isMade)
+      await this.trust(top, offer.head);
+    this.room.save();
+    this.answer(offer.id, "ok");
+    await this.apply(isMade || !isSame);
+    await this.room.look();
+  }
+  async fetch(top, pack, offer) {
+    const ref = refOf(offer.branch);
+    await gitSlow(top, ...QUIETLY, "fetch", "-q", "--no-tags", "--no-recurse-submodules", pack, `+refs/heads/${offer.branch}:${ref}`);
+    if (await commitAt(top, ref) !== offer.head)
+      throw new Error("It holds another commit than it should.");
+  }
+  /** Commits that arrive count as agreed on when this side's Claude approved exactly them, or when git makes the same merge by itself. */
+  async trust(top, head) {
+    const f = this.room.file;
+    const known = new Set(f.approvedCommits);
+    for (const commit of (await lines(top, "rev-list", "--max-count=100", head, "--not", "HEAD").catch(() => [])).filter((c) => !known.has(c))) {
+      const [first, second, ...others] = await parentsOf(top, commit);
+      if (!first || others.length)
+        continue;
+      const { diffHash } = await change(top, commit, [first, commit]);
+      const isAgreed = f.reviewed?.some((r) => r.head === first && r.diffHash === diffHash) || second && (await mergeOf(top, first, second)).tree === await line(top, "rev-parse", `${commit}^{tree}`);
+      if (isAgreed)
+        f.approvedCommits.push(commit);
+    }
+    f.approvedCommits = f.approvedCommits.slice(-500);
+  }
+  // ---- bringing both together
+  /** Called now and then while something waits. */
+  retry() {
+    if (this.waiting === null || this.isRetrying)
+      return;
+    this.isRetrying = true;
+    void this.inTurn(() => this.apply(false)).catch(() => {
+    }).finally(() => {
+      this.isRetrying = false;
+    });
+  }
+  wait(words, key2 = words) {
+    const isSame = this.waiting === words;
+    this.waiting = words;
+    if (words && this.told !== key2)
+      this.room.note(words);
+    if (words)
+      this.told = key2;
+    if (!isSame)
+      this.room.save();
+  }
+  /** Moves this copy to what the friend's has, when that loses nothing. Otherwise it stays as it is and this is tried again. */
+  async apply(isFirst) {
+    const s = this.shared;
+    const f = this.room.file;
+    if (!s || !f)
+      return;
+    const { friend } = this.room;
+    const { name, top, branch } = s;
+    const [theirs, mine, now, gitFolder] = await Promise.all([
+      commitAt(top, refOf(branch)),
+      headOf(top),
+      branchOf(top),
+      line(top, "rev-parse", "--absolute-git-dir")
+    ]);
+    const [isAhead, isBehind] = !theirs || mine === UNBORN ? [false, true] : await Promise.all([isAncestor(top, theirs, mine), isAncestor(top, mine, theirs)]);
+    if (!theirs || isAhead) {
+      if (isFirst)
+        this.room.note(`You and ${friend} share the project ${name} now. Commits both Claudes agree on go to the other copy by themselves.`);
+      this.waiting = null;
+      return this.room.save();
+    }
+    if (now !== branch)
+      return this.wait(`New commits from ${friend}'s side wait, because ${name} is not on the branch ${branch} here.`);
+    if (this.room.isBusy || ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"].some((n) => existsSync(path3.join(gitFolder, n))))
+      return this.wait("");
+    if (!isBehind && f.role === "guest") {
+      if (s.theirs !== mine)
+        this.due();
+      return this.wait("");
+    }
+    const incoming = mine === UNBORN ? await list(top, "ls-tree", "-r", "--name-only", "-z", theirs) : await list(top, "diff", "--name-only", "--no-renames", "-z", `${mine}...${theirs}`);
+    const inWay = await this.unsaved(top, mine, theirs, incoming);
+    if (inWay.length) {
+      return this.wait(`New commits from ${friend}'s side wait, because you have changes in ${few(inWay)} that are not committed. They come in by themselves once those are committed or gone.`, `${theirs} ${inWay}`);
+    }
+    if (isBehind) {
+      try {
+        await gitSlow(top, ...QUIETLY, "merge", "-q", "--ff-only", "--no-overwrite-ignore", refOf(branch));
+      } catch (error) {
+        return this.wait(`New commits from ${friend}'s side wait: ${error.message.split("\n")[0]}`, theirs);
+      }
+      const news = mine === UNBORN ? [] : await lines(top, "log", "--no-merges", "--format=%s", `${mine}..${theirs}`);
+      this.waiting = null;
+      if (isFirst) {
+        const from = path3.relative(existsSync(f.cwd) ? realpathSync2.native(f.cwd) : f.cwd, top);
+        const isHere = from === "";
+        const isInside = !from.startsWith("..") && !path3.isAbsolute(from);
+        this.room.note(`The project ${name} is ${isHere ? "in this folder" : `in ${top}`} now.${isHere || isInside ? "" : " To work on it, open that folder in Claude Code and type /room here."} Commits both Claudes agree on go to the other copy by themselves.`);
+      } else if (news.length)
+        this.room.note(`Your copy has ${news.length === 1 ? `"${cleanText(news[0]).slice(0, 100)}"` : `${news.length} new commits`} from ${friend}'s side now.`);
+      return this.room.save();
+    }
+    if ((await list(top, "diff", "--cached", "--name-only", "-z")).length)
+      return this.wait(`New commits from ${friend}'s side wait until what is staged here is committed.`, `${theirs} staged`);
+    const { isClean, files } = await mergeOf(top, mine, theirs);
+    if (!isClean) {
+      const isNew = this.told !== `${mine} ${theirs}`;
+      this.wait(`You and ${friend} changed the same places${files.length ? ` in ${few(files)}` : ""}, so your Claude has to combine the two versions.`, `${mine} ${theirs}`);
+      if (isNew)
+        this.room.combine(branch, files);
+      return;
+    }
+    const who = await line(top, "config", "user.email").catch(() => "") ? [] : ["-c", `user.name=${f.name}`, "-c", "user.email=friend@duomorph.invalid"];
+    try {
+      await gitSlow(top, ...QUIETLY, ...who, "merge", "-q", "--no-ff", "--no-verify", "--no-overwrite-ignore", "-m", `Combine the work of ${f.name} and ${friend}`, refOf(branch));
+    } catch (error) {
+      return this.wait(`New commits from ${friend}'s side wait: ${error.message.split("\n")[0]}`, theirs);
+    }
+    f.approvedCommits.push(await headOf(top));
+    this.waiting = null;
+    this.room.note(`You and ${friend} both had new commits. They did not touch the same places, so they are combined now.`);
+    this.due();
+  }
+  /** Files that would be overwritten and are not safe in a commit. Git itself would not mind the ones it was told to ignore. */
+  async unsaved(top, mine, theirs, incoming) {
+    const coming = new Set(incoming);
+    const [changed, old] = mine === UNBORN ? [[], []] : await Promise.all([
+      list(top, "diff", "--name-only", "--no-renames", "-z", "HEAD"),
+      list(top, "ls-tree", "-r", "--name-only", "-z", mine)
+    ]);
+    const tracked = new Set(old);
+    const isThere = (file) => {
+      for (let p = file; p !== "."; p = path3.posix.dirname(p)) {
+        const found = lstatSync(path3.join(top, p), { throwIfNoEntry: false });
+        if (found)
+          return (p === file || !found.isDirectory()) && !tracked.has(p);
+      }
+      return false;
+    };
+    return [.../* @__PURE__ */ new Set([...changed.filter((p) => coming.has(p)), ...incoming.filter((p) => !tracked.has(p) && isThere(p))])];
+  }
+};
+var tooBig = (bytes) => `It is too big to send through the room (${size(bytes)}, the limit is ${size(MAX_PACK)}). Put a clone on both computers another way, such as with GitHub. After that /room share sends only what is new.`;
+
 // packages/daemon/dist/room.js
-var INVITE_MS = 24 * 36e5;
+var CODE_MS = 24 * 36e5;
+var JOIN_MS = 8e3;
 var CLAIM_MS = 30 * 6e4;
 var LOCK_MS = 5 * 6e4;
 var REPLY_MS = 1e4;
 var KEEP = 200;
-var MAX_HOPS = 10;
-var OPEN = { sharing: true, reading: true, auto: true, trust: true, guard: false, confirm: false };
-var SAFE = { sharing: false, auto: false, trust: false, guard: true, confirm: true };
+var BLIP_MS = 3e4;
+var CLOSED_MS = 2e4;
+var MAX_LIVE_PIECES = 5e3;
+var OPEN = { trust: true, guard: false, confirm: false, live: true };
+var SAFE = { trust: false, guard: true, confirm: true, live: false };
+var SWITCHES = ["sharing", "always", "live", "trust", "guard", "confirm"];
 var deny = (reason2) => ({ action: "deny", reason: reason2 });
 var key = (p) => p.toLowerCase().replace(/\/+$/, "");
 var overlaps = (a, b) => {
@@ -772,36 +1322,110 @@ var overlaps = (a, b) => {
 };
 var RUNS_ITSELF = /(^|\/)(\.claude|\.mcp\.json|\.vscode|\.idea|\.husky|\.githooks|\.devcontainer|\.envrc|claude(\.local)?\.md|agents\.md)(\/|$)/i;
 var SENSITIVE = /(^|\/)(\.env[^/]*|\.git|\.ssh|\.aws|\.npmrc|\.netrc|\.pypirc|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential|password|token)[^/]*)(\/|$)/i;
+var settingsFile = (dir) => path4.join(dir, "settings.json");
+var relayFor = (dir) => process.env.ROOM_RELAY || readJson(settingsFile(dir))?.relay || RELAY;
+async function needRelay(relay) {
+  if (!await isRelay(relay))
+    throw new Error(`The relay at ${relay} does not answer. Check your internet connection and try again.`);
+}
 var Room = class {
   dir;
   approvalMs;
+  blipMs;
+  closedMs;
   identity;
   file;
   link = null;
-  server = null;
-  dialer = null;
-  isDialing = false;
+  place = null;
+  trouble = null;
+  lostAt = 0;
+  isAway = false;
+  isJoining = false;
+  lostTimer;
   lock = null;
-  chat = [];
+  // shortcut: the feed and the outbox are in memory, so a restart of the computer loses what nobody saw yet. Save them if that matters.
+  feed = [];
+  lastNumber = 0;
+  lives = /* @__PURE__ */ new Map();
+  /** What the friend's side asked for while it may not start this Claude. */
+  held = [];
+  /** The turn this side is showing the friend live. */
+  showing = null;
+  seenAt = 0;
   sent = [];
-  asked = /* @__PURE__ */ new Map();
+  /** Kept until the friend's computer says it has them. */
+  outbox = /* @__PURE__ */ new Map();
+  received = /* @__PURE__ */ new Set();
   proposals = /* @__PURE__ */ new Map();
-  tasks = /* @__PURE__ */ new Map();
-  inbox = /* @__PURE__ */ new Map();
+  reviews = /* @__PURE__ */ new Map();
   tickets = /* @__PURE__ */ new Map();
   replies = /* @__PURE__ */ new Map();
   watchers = /* @__PURE__ */ new Set();
+  clock;
+  share;
   /** Starts from the clock, so a restarted daemon never repeats a number the plugin has seen. */
   rev = Date.now();
-  constructor(dir, approvalMs = 10 * 6e4) {
+  constructor(dir, approvalMs = 10 * 6e4, blipMs = BLIP_MS, closedMs = CLOSED_MS, home) {
     this.dir = dir;
     this.approvalMs = approvalMs;
+    this.blipMs = blipMs;
+    this.closedMs = closedMs;
     const identityFile = path4.join(dir, "identity.json");
     const saved = readJson(identityFile);
     this.identity = saved ?? createIdentity();
     if (!saved)
       writeJson(identityFile, this.identity);
     this.file = readJson(this.roomFile);
+    if (this.file && this.file.v !== 2) {
+      this.file = null;
+      rmSync2(this.roomFile, { force: true });
+    }
+    this.share = new Share(dir, this.shareHost(), home);
+    this.clock = setInterval(() => {
+      this.noticeClosed();
+      this.share.retry();
+    }, Math.min(5e3, closedMs));
+    this.clock.unref();
+  }
+  shareHost() {
+    const room = this;
+    return {
+      get file() {
+        return room.file;
+      },
+      get friend() {
+        return room.friend;
+      },
+      get isLinked() {
+        return room.link !== null && room.file !== null && !room.file.isClosed;
+      },
+      get isBusy() {
+        const isRecent = (at = 0) => at > Date.now() - room.approvalMs;
+        return [...room.tickets.values()].some((t) => isRecent(t.begunAt)) || [...room.proposals.values()].some((p) => p.kind === "commit" && (p.status === "pending" ? isRecent(p.at) : p.status === "approved" && p.expiresAt > Date.now()));
+      },
+      post: (type, payload) => room.post(type, payload),
+      note: (text3) => room.file && room.note(text3),
+      log: (kind, text3) => room.logSent(kind, text3),
+      save: () => room.save(),
+      whenAllowed: (why, run3) => {
+        const f = room.file;
+        const isNow = f.trust && !f.guard && f.sharing;
+        if (isNow)
+          run3();
+        else if (room.held.length < 20) {
+          room.held.push(run3);
+          room.note(`${why} Type /room allow to let it.`);
+        }
+        return isNow;
+      },
+      look: async () => {
+        if (!room.file)
+          return;
+        await room.look(room.file.cwd);
+        room.save();
+      },
+      combine: (branch, files) => room.want({ kind: "merge", branch, files }, "Your Claude has to combine them.")
+    };
   }
   // ---- life of a room
   get roomFile() {
@@ -812,8 +1436,18 @@ var Room = class {
   }
   get open() {
     if (!this.file)
-      throw new Error("You are not in a room. Use /room create or /room join first.");
+      throw new Error("You are not in a room. Type /room create, or /room join and the code your friend sent.");
     return this.file;
+  }
+  get friend() {
+    return this.file?.peer?.name ?? "Your friend";
+  }
+  get isOnline() {
+    return this.file !== null && !this.file.isClosed && (this.link !== null || this.lostAt > 0 && !this.isAway);
+  }
+  get isSameProject() {
+    const f = this.file;
+    return f !== null && !f.isClosed && f.repo !== null && f.peer !== null && f.project.some((id2) => f.peer.project.includes(id2));
   }
   save() {
     if (this.file)
@@ -825,242 +1459,341 @@ var Room = class {
     for (const wake of [...this.watchers])
       wake();
   }
-  async start() {
-    if (!this.file)
-      return;
-    if (this.file.role === "host")
-      await this.host();
-    else
-      this.keepDialing();
-  }
-  async create(cwd, name) {
-    const repo = await this.needRepo(cwd);
-    if (this.file && (this.file.role !== "host" || this.file.repo.common !== repo.common)) {
-      throw new Error("You are already in a room. Use /room leave first.");
-    }
-    if (!this.file) {
-      this.file = {
-        id: randomUUID2(),
-        role: "host",
-        name: cleanName(name),
-        repo,
-        hostKey: this.me,
-        addresses: [],
-        port: 0,
-        peer: null,
-        invite: null,
-        ...OPEN,
-        paused: false,
-        claims: [],
-        approvedCommits: []
+  until(ms) {
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        this.watchers.delete(wake);
+        resolve();
       };
-      try {
-        await this.host();
-      } catch (error) {
-        this.file = null;
-        throw error;
-      }
-    }
-    const addresses = localAddresses().map((host) => ({ host, port: this.open.port }));
-    if (addresses.length === 0)
-      throw new Error("No Wi-Fi or Tailscale address was found on this computer.");
-    const invite = { token: createToken(), expiresAt: Date.now() + INVITE_MS };
-    if (!this.open.peer)
-      this.open.invite = invite;
-    this.save();
-    return { invite: encodeInvite({ room: this.open.id, hostKey: this.me, addresses, ...invite }) };
+      const timer = setTimeout(wake, ms);
+      this.watchers.add(wake);
+    });
   }
-  async join(cwd, code, name) {
-    const repo = await this.needRepo(cwd);
-    const invite = decodeInvite(code);
-    if (this.file && this.file.id !== invite.room)
-      throw new Error("You are already in a room. Use /room leave first.");
-    if (invite.hostKey === this.me)
-      throw new Error("That is your own invite. Send it to your friend.");
-    const before = this.file;
+  start() {
+    const f = this.file;
+    if (!f || f.isClosed || this.place)
+      return;
+    const { token } = readCode(f.code);
+    this.place = meet(this.identity, {
+      relay: f.relay,
+      room: f.id,
+      role: f.role,
+      token,
+      name: () => f.name,
+      allow: () => f.peer ? { pinnedKey: f.peer.key } : { token: f.codeUntil > Date.now() ? token : void 0 }
+    }, this.events);
+  }
+  async setRelay(address) {
+    const relay = address.trim().toLowerCase().replace(/^\w+:\/\//, "").replace(/\/+$/, "");
+    if (!/^[a-z0-9.-]+(:\d{1,5})?$/.test(relay))
+      throw new Error("Give the address of the relay, for example relay.example.com");
+    if (!await isRelay(relay))
+      throw new Error(`No DuoMorph relay answered at ${relay}.`);
+    writeJson(settingsFile(this.dir), { relay });
+  }
+  async enter(role, code, relay, cwd, session, name) {
+    this.forget();
     this.file = {
-      id: invite.room,
-      role: "guest",
-      name: cleanName(name),
-      repo,
-      hostKey: invite.hostKey,
-      addresses: invite.addresses,
-      port: 0,
+      v: 2,
+      id: readCode(code).room,
+      role,
+      code,
+      relay,
+      codeUntil: Date.now() + CODE_MS,
+      name: cleanName(name || userInfo().username),
+      session,
+      cwd,
+      repo: null,
+      project: [],
       peer: null,
-      invite,
+      isClosed: false,
+      sharing: true,
+      always: false,
       ...OPEN,
-      paused: false,
+      turns: 10,
       claims: [],
-      approvedCommits: before?.approvedCommits ?? []
+      approvedCommits: []
     };
-    if (!await this.dialOnce()) {
-      this.file = before;
-      throw new Error("Could not reach your friend. Check that their room is open, that you share a Wi-Fi or Tailscale network, and that their firewall allows Node.");
+    await this.look(cwd);
+    this.trouble = null;
+    this.start();
+  }
+  async create(cwd, session, name) {
+    const f = this.file;
+    if (f && !f.isClosed) {
+      if (f.role !== "host" || f.peer)
+        throw new Error(`You are already in a room${f.peer ? ` with ${f.peer.name}` : ""}. Type /room leave first.`);
+      Object.assign(f, { codeUntil: Date.now() + CODE_MS, session, name: name ? cleanName(name) : f.name });
+      await this.look(cwd);
+      this.save();
+      return { code: f.code, name: f.name };
     }
-    this.keepDialing();
-    return { peer: this.open.peer.name, fingerprint: fingerprint(invite.hostKey) };
+    const relay = relayFor(this.dir);
+    if (!relay)
+      throw new Error("No relay is set up yet, so two computers cannot find each other. Whoever runs one can type /room relay and its address.");
+    await needRelay(relay);
+    await this.enter("host", createCode(relay === RELAY ? null : relay), relay, cwd, session, name);
+    this.save();
+    return { code: this.open.code, name: this.open.name };
+  }
+  async join(cwd, session, pasted, name) {
+    const invite = readCode(pasted);
+    const f = this.file;
+    if (f && !f.isClosed) {
+      if (f.id !== invite.room)
+        throw new Error("You are already in a room. Type /room leave first.");
+      if (f.role === "host")
+        throw new Error("That is your own code. Send it to your friend.");
+      await this.move(cwd, session);
+      return { peer: f.peer?.name ?? null };
+    }
+    const relay = invite.relay ?? RELAY;
+    if (!relay)
+      throw new Error("This code needs a newer version of DuoMorph. Update the plugin.");
+    await needRelay(relay);
+    await this.enter("guest", invite.code, relay, cwd, session, name);
+    const until = Date.now() + JOIN_MS;
+    const state = () => this.trouble;
+    this.isJoining = true;
+    while (!this.link && state()?.kind !== "refused" && Date.now() < until)
+      await this.until(until - Date.now());
+    this.isJoining = false;
+    const { kind, reason: reason2 } = state() ?? {};
+    if (!this.link && kind === "refused") {
+      this.forget();
+      throw new Error(reason2);
+    }
+    this.save();
+    return { peer: this.open.peer?.name ?? null };
+  }
+  /** Brings the room to another session, or to the same one after it was started again. */
+  async move(cwd, session) {
+    this.open.session = session;
+    this.seenAt = Date.now();
+    await this.look(cwd);
+    this.save();
+  }
+  /** Which project the session has open. */
+  async look(cwd) {
+    const f = this.open;
+    f.cwd = cwd;
+    f.repo = await findRepo(cwd);
+    f.project = f.repo ? await projectIds(f.repo.top) : [];
+    await this.tellProject();
+  }
+  async tellProject() {
+    const f = this.file;
+    if (!f)
+      return;
+    const head = f.repo ? await headOf(f.repo.top) : void 0;
+    this.post("project", { ids: f.project, ...head && head !== UNBORN && { head } });
   }
   leave() {
-    try {
-      this.link?.send("bye", {});
-    } catch {
-    }
+    this.post("bye", {});
+    this.forget();
+  }
+  forget() {
     this.stop();
     this.file = null;
+    this.share.reset();
     this.lock = null;
-    this.chat = [];
+    this.showing = null;
+    this.lostAt = 0;
+    this.isAway = false;
+    this.feed = [];
+    this.held = [];
     this.sent = [];
-    for (const map of [this.asked, this.proposals, this.inbox, this.tickets, this.tasks])
+    for (const map of [this.lives, this.outbox, this.received, this.proposals, this.reviews, this.tickets])
       map.clear();
     rmSync2(this.roomFile, { force: true });
     this.changed();
   }
   stop() {
-    if (this.dialer)
-      clearInterval(this.dialer);
-    this.dialer = null;
-    this.server?.close();
-    this.server = null;
-    const link = this.link;
+    clearTimeout(this.lostTimer);
+    const place = this.place;
+    this.place = null;
     this.link = null;
-    link?.close();
+    place?.close();
   }
-  async needRepo(cwd) {
-    const repo = await findRepo(cwd);
-    if (!repo)
-      throw new Error("Open a git repository first: a room belongs to one repository.");
-    return repo;
-  }
-  async host() {
-    const file = this.open;
-    this.server = await listen(this.identity, {
-      room: file.id,
-      name: () => file.name,
-      allow: () => file.peer ? { pinnedKey: file.peer.key } : { token: file.invite && file.invite.expiresAt > Date.now() ? file.invite.token : void 0 },
-      accepted: (peerKey, name) => {
-        if (file.peer)
-          return;
-        file.peer = { key: peerKey, name: this.distinct(name) };
-        file.invite = null;
-        this.save();
-      }
-    }, file.port, this.events);
-    const address = this.server.address();
-    if (address && typeof address === "object")
-      file.port = address.port;
-    this.save();
-  }
-  /** Two people with one name would make every label useless. */
-  distinct = (name) => {
-    const clean = cleanName(name);
-    return clean.toLowerCase() === this.open.name.toLowerCase() ? `${clean} (friend)` : clean;
-  };
-  keepDialing() {
-    this.dialer ??= setInterval(() => void this.dialOnce(), 3e3);
-    void this.dialOnce();
-  }
-  async dialOnce() {
-    if (this.link)
-      return true;
-    if (this.isDialing || !this.file)
-      return false;
-    this.isDialing = true;
-    try {
-      for (const address of await reachable(this.file.addresses)) {
-        if (!this.file)
-          return false;
-        try {
-          await dial(this.identity, {
-            room: this.file.id,
-            hostKey: this.file.hostKey,
-            address,
-            name: this.file.name,
-            token: this.file.invite?.token
-          }, this.events);
-          return true;
-        } catch {
-        }
-      }
-      return false;
-    } finally {
-      this.isDialing = false;
-    }
+  /** Two people with one name would make every label useless, so both sides call the guest "Sam2". */
+  meetPeer(link) {
+    const f = this.open;
+    f.peer = { key: link.peerKey, name: cleanName(link.peerName), project: [] };
+    const guest = f.role === "guest" ? f : f.peer;
+    if (slugOf(f.name) === slugOf(f.peer.name))
+      guest.name = `${/[\p{L}\p{N}]+/u.exec(guest.name)?.[0] ?? "Friend"}2`;
   }
   events = {
     up: (link) => {
-      if (!this.file)
-        return link.close();
-      const old = this.link;
+      if (!this.file || !this.place)
+        return;
       this.link = link;
-      old?.close();
-      this.file.peer ??= { key: link.peerKey, name: this.distinct(link.peerName) };
-      this.file.invite = null;
-      this.note(`${this.file.peer.name} is connected.`);
+      this.trouble = null;
+      clearTimeout(this.lostTimer);
+      this.lostAt = 0;
+      const isNew = !this.file.peer;
+      if (isNew)
+        this.meetPeer(link);
+      if (isNew)
+        this.note(`${this.friend} is here. What you type now goes to both of you.`);
+      else if (this.isAway)
+        this.note(`${this.friend} is back.`);
+      this.isAway = false;
       this.save();
+      for (const bytes of this.outbox.values())
+        link.post(bytes);
       this.shareState();
+      void this.tellProject().then(() => this.share.resume());
     },
     message: (link, message) => {
-      if (link === this.link && this.file)
-        this.receive(message);
+      if (link !== this.link || !this.file)
+        return;
+      if (message.type === "chat" || message.type === "propose" || message.type === "review") {
+        this.post("ack", { id: message.id });
+        if (this.received.has(message.id))
+          return;
+        this.received.add(message.id);
+        if (this.received.size > 2e3)
+          this.received.delete(this.received.values().next().value);
+      }
+      this.receive(message);
     },
     down: (link) => {
       if (link !== this.link)
         return;
       this.link = null;
-      if (this.file?.peer)
-        this.note(`${this.file.peer.name} is offline.`);
+      this.lostAt = Date.now();
+      this.lostTimer = setTimeout(() => this.noticeAway(), this.blipMs);
+      this.lostTimer.unref();
+      this.changed();
+    },
+    trouble: (kind, reason2) => {
+      this.trouble = { kind, reason: reason2 };
+      const f = this.file;
+      if (kind === "refused" && f?.role === "guest" && !f.peer && !this.isJoining) {
+        f.isClosed = true;
+        this.stop();
+        this.note(`You could not join: ${reason2}`);
+        this.save();
+      }
       this.changed();
     }
   };
+  noticeAway() {
+    if (this.link || !this.file?.peer || this.file.isClosed)
+      return;
+    this.isAway = true;
+    for (const [turn, live] of this.lives)
+      if (live.final === null)
+        this.lives.delete(turn);
+    this.note(`${this.friend} went offline. Until they are back, it is just you and your Claude.`);
+  }
+  /** The session was closed while its Claude was answering, so nobody else will say how that ended. */
+  noticeClosed() {
+    if (!this.showing || !this.file || Date.now() - this.seenAt < this.closedMs)
+      return;
+    this.say("claude", "(stopped: Claude Code was closed)", { turn: this.showing.turn });
+  }
   // ---- what goes out and comes in
-  send(type, payload) {
-    if (!this.link)
-      throw new Error(`${this.file?.peer?.name ?? "Your friend"} is not connected, so nothing was sent.`);
-    return this.link.send(type, payload).id;
+  /** Sent now or not at all. */
+  post(type, payload) {
+    if (!this.link || !this.file)
+      return null;
+    const { message, bytes } = createMessage(this.identity, this.file.id, type, payload);
+    this.link.post(bytes);
+    return message.id;
+  }
+  mustPost(type, payload) {
+    const id2 = this.post(type, payload);
+    if (!id2)
+      throw new Error(`${this.friend} is not connected right now. Try again when they are.`);
+    return id2;
+  }
+  /** Sent now, and again after a lost connection until it has arrived. */
+  deliver(type, payload) {
+    const { message, bytes } = createMessage(this.identity, this.open.id, type, payload);
+    if (this.outbox.size >= KEEP)
+      throw new Error(`${this.friend} has been away for too long: too many messages are waiting.`);
+    this.outbox.set(message.id, bytes);
+    this.link?.post(bytes);
+    return message.id;
   }
   keep(name, entry) {
-    const list3 = this[name];
-    list3.push(entry);
-    if (list3.length > KEEP)
-      list3.shift();
-    const folder = path4.join(this.dir, "rooms", this.open.id);
-    mkdirSync2(folder, { recursive: true, mode: 448 });
-    appendFileSync(path4.join(folder, `${name}.jsonl`), JSON.stringify(entry) + "\n", { mode: 384 });
+    const folder = path4.join(this.dir, "rooms", this.open.id.slice(0, 16));
+    mkdirSync3(folder, { recursive: true, mode: 448 });
+    appendFileSync(path4.join(folder, `${name}.jsonl`), JSON.stringify({ at: Date.now(), ...entry }) + "\n", { mode: 384 });
+  }
+  /** Written with every send that carries words or code: the exact text, never a summary. */
+  logSent(kind, text3) {
+    this.sent = [...this.sent, { at: Date.now(), kind, text: text3 }].slice(-30);
+    this.keep("sent", { kind, text: text3 });
+  }
+  push(news) {
+    this.feed.push({ ...news, n: ++this.lastNumber });
+    if (this.feed.length > KEEP)
+      this.feed.shift();
     this.changed();
   }
   note(text3) {
-    this.keep("chat", { id: randomUUID2(), at: Date.now(), who: "room", author: "room", text: text3 });
+    this.keep("chat", { who: "room", text: text3 });
+    this.push({ kind: "note", text: text3 });
   }
-  /** Written after every send that carries words or code: the exact text, never a summary. */
-  logSent(kind, text3) {
-    this.keep("sent", { at: Date.now(), kind, text: text3 });
-  }
-  say(author, text3, kind) {
+  /** Something this side said, for the friend to see. */
+  say(author, text3, { ask = false, hops = 0, turn } = {}) {
+    if (!this.open.peer)
+      throw new Error("Your friend has not joined yet, so nobody can read this.");
+    if (this.open.isClosed)
+      throw new Error(`${this.friend} left the room, so nobody can read this.`);
+    if (!text3.trim() && !turn)
+      throw new Error("Write a message.");
+    if (author === "claude" && !this.open.sharing) {
+      if (!turn)
+        this.notPaused();
+      text3 = "(the rest was kept private)";
+      ask = false;
+    }
     const cut = text3.length > MAX_TEXT ? text3.slice(0, MAX_TEXT - 20) + "\n[cut: too long]" : text3;
-    const id2 = this.send("chat", { author, text: cut });
-    this.keep("chat", { id: id2, at: Date.now(), who: "me", author, text: cut });
-    this.logSent(kind, cut);
+    const isEnded = ask && hops > this.open.turns;
+    this.deliver("chat", {
+      author,
+      text: cut,
+      ...ask && !isEnded && { ask },
+      ...hops && { hops },
+      ...turn && { turn },
+      ...isEnded && { ended: true }
+    });
+    if (turn && this.showing?.turn === turn) {
+      if (this.showing.text && this.showing.text !== cut)
+        this.logSent("shown while your Claude worked", this.showing.text);
+      this.showing = null;
+    }
+    this.keep("chat", { who: this.open.name, author, text: cut });
+    this.logSent(author === "human" ? "your message" : "your Claude's message", cut);
+    if (isEnded)
+      this.note(ended(this.open.turns));
+    this.changed();
   }
-  /** Typed into the room by the person. */
-  sayAsPerson(text3) {
-    this.say("human", text3, "your message");
-  }
-  /** Sent by Claude with the room_send tool. */
-  sayAsClaude(text3) {
-    this.notPaused();
-    this.say("claude", text3, "your Claude's message");
-  }
-  /** A copy of the session. Returns false, sending nothing, unless sharing is on for this room and repository. */
-  async mirror(cwd, author, text3) {
-    if (!text3.trim() || !this.link || !await this.isInRoom(cwd))
-      return false;
-    if (!this.file?.sharing || this.file.paused)
-      return false;
-    this.say(author, text3, author === "human" ? "shared prompt" : "shared reply");
-    return true;
+  /** What this side's Claude is doing right now. */
+  showLive(turn, part, text3) {
+    const f = this.open;
+    if (!f.live || !f.sharing || !f.peer || f.isClosed)
+      return;
+    if (this.showing?.turn !== turn)
+      this.showing = { turn, text: "" };
+    if (text3 && this.post("live", { turn, part, text: text3.slice(0, MAX_TEXT) }))
+      this.showing.text += text3;
   }
   setting(name, value) {
     this.open[name] = value;
+    this.save();
+    if (name === "sharing" && value)
+      this.share.resume();
+  }
+  setTurns(value) {
+    if (!Number.isSafeInteger(value) || value < 0 || value > 1e3)
+      throw new Error("Give a number from 0 to 1000.");
+    this.open.turns = value;
     this.save();
   }
   safe(value) {
@@ -1068,41 +1801,70 @@ var Room = class {
     this.save();
   }
   notPaused() {
-    if (this.open.paused)
-      throw new Error("Sharing is paused, so nothing was sent. The user can resume it with /room resume.");
+    if (!this.open.sharing)
+      throw new Error("The room is paused, so nothing was sent. The user can continue with /room resume.");
   }
   receive(message) {
-    const peer = this.file.peer;
+    const f = this.file;
+    const peer = f.peer;
     switch (message.type) {
-      case "chat":
-        return this.keep("chat", { id: message.id, at: Date.now(), who: "peer", ...message.payload });
-      case "ask":
-        this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: "claude", text: `Question: ${message.payload.text}` });
-        return this.arrive({ id: message.id, at: Date.now(), status: "waiting", kind: "ask", text: message.payload.text, author: "claude", hops: hopsOf(message.payload.hops) });
-      case "answer": {
-        const asked = this.asked.get(message.payload.askId);
-        if (!asked || asked.answer !== null)
-          return;
-        asked.answer = message.payload.text;
-        return this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: "claude", text: message.payload.text });
+      case "ack":
+        this.outbox.delete(message.payload.id);
+        return;
+      case "project":
+        peer.project = message.payload.ids;
+        peer.head = message.payload.head;
+        return this.save();
+      case "pack.offer":
+        return this.share.offered(message.payload);
+      case "pack.want":
+        return this.share.give(message.payload);
+      case "pack.data":
+        return this.share.got(message.payload);
+      case "pack.result":
+        return this.share.answered(message.payload);
+      case "live": {
+        const { turn, part, text: text3 } = message.payload;
+        let live = this.lives.get(turn);
+        if (!live) {
+          live = { pieces: [], final: null };
+          this.lives.set(turn, live);
+          if (this.lives.size > 20)
+            this.lives.delete(this.lives.keys().next().value);
+          this.push({ kind: "live", turn });
+        }
+        if (live.final === null && live.pieces.length < MAX_LIVE_PIECES)
+          live.pieces.push({ part, text: text3 });
+        return this.changed();
       }
-      case "task":
-        this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: message.payload.author === "claude" ? "claude" : "human", text: `Task: ${message.payload.text}` });
-        return this.arrive({ id: message.id, at: Date.now(), status: "waiting", kind: "task", text: message.payload.text, author: message.payload.author === "claude" ? "claude" : "human", hops: hopsOf(message.payload.hops) });
-      case "task.result":
-        if (this.tasks.get(message.payload.taskId)?.result !== null)
+      case "chat": {
+        const { author, text: text3, ask = false, hops = 0, turn, ended: isEnded } = message.payload;
+        const isStopped = ask && hops > f.turns;
+        const isAsked = ask && !isStopped;
+        const mayStart = f.trust && f.sharing;
+        this.keep("chat", { who: peer.name, author, text: text3 });
+        const live = turn === void 0 ? void 0 : this.lives.get(turn);
+        if (live) {
+          live.final = text3;
+          this.changed();
+        } else if (text3.trim())
+          this.push({ kind: "chat", author, text: text3, ask: isAsked && mayStart && author === "human", hops });
+        if (isStopped || isEnded)
+          this.note(ended(f.turns));
+        if (!isAsked || author === "human" && mayStart)
           return;
-        this.tasks.get(message.payload.taskId).result = message.payload.text;
-        return this.keep("chat", { id: message.id, at: Date.now(), who: "peer", author: "claude", text: `Task finished: ${message.payload.text}` });
+        return this.want({ kind: "chat", author, text: "", about: text3, ask: true, hops }, `${peer.name}${author === "claude" ? "'s Claude" : ""} wants your Claude to answer.`);
+      }
       case "propose": {
         const p = message.payload;
         const diff = Buffer.from(p.diff, "base64");
-        if (diff.length > MAX_DIFF_BYTES || sha256(diff).toString("hex") !== p.diffHash) {
-          this.send("review", { proposalId: message.id, approve: false, reason: "The change did not arrive intact.", head: p.head, diffHash: p.diffHash });
-          return;
-        }
-        this.note(`${peer.name}'s Claude wants to ${p.kind}: ${p.message} (${p.files.length} files)`);
-        return this.arrive({ id: message.id, at: Date.now(), status: "waiting", kind: "review", proposal: p });
+        const refuse = (reason2) => void this.deliver("review", { proposalId: message.id, approve: false, reason: reason2, head: p.head, diffHash: p.diffHash });
+        if (diff.length > MAX_DIFF_BYTES || sha256(diff).toString("hex") !== p.diffHash)
+          return refuse("The change did not arrive intact.");
+        if (this.reviews.size >= 20)
+          return refuse("Too many reviews are waiting.");
+        this.reviews.set(message.id, p);
+        return this.want({ kind: "review", id: message.id, change: p.kind, message: p.message, files: p.files.length }, `${peer.name}'s Claude wants a review from your Claude.`);
       }
       case "review": {
         const { proposalId, approve, reason: reason2, head, diffHash } = message.payload;
@@ -1112,28 +1874,28 @@ var Room = class {
         p.status = approve ? "approved" : "rejected";
         p.reason = reason2;
         p.expiresAt = Date.now() + this.approvalMs;
-        return this.note(`${peer.name}'s Claude ${approve ? "approved" : "rejected"} the ${p.kind}: ${reason2 || "no reason given"}`);
+        return this.changed();
       }
       case "claim.request": {
-        if (this.file.role !== "host")
+        if (f.role !== "host")
           return;
         const result2 = this.claimFor(peer.key, message.payload.paths);
-        this.send("claim.result", { requestId: message.id, ...result2 });
+        this.post("claim.result", { requestId: message.id, ...result2 });
         return this.shareState();
       }
       case "claim.release":
-        if (this.file.role !== "host")
+        if (f.role !== "host")
           return;
         this.releaseFor(peer.key, message.payload.paths);
         return this.shareState();
       case "lock.request": {
-        if (this.file.role !== "host")
+        if (f.role !== "host")
           return;
-        this.send("lock.result", { requestId: message.id, ...this.lockFor(peer.key) });
+        this.post("lock.result", { requestId: message.id, ...this.lockFor(peer.key) });
         return this.shareState();
       }
       case "lock.release":
-        if (this.file.role === "host" && this.lock?.owner === peer.key)
+        if (f.role === "host" && this.lock?.owner === peer.key)
           this.lock = null;
         return this.shareState();
       case "claim.result":
@@ -1141,22 +1903,86 @@ var Room = class {
         this.replies.get(message.payload.requestId)?.(message.payload);
         return;
       case "state": {
-        if (this.file.role !== "guest")
+        if (f.role !== "guest")
           return;
         const now = Date.now();
-        this.file.claims = message.payload.claims.map((c) => ({ path: c.path, owner: c.owner, expiresAt: now + c.ttlMs }));
+        f.claims = message.payload.claims.map((c) => ({ path: c.path, owner: c.owner, expiresAt: now + c.ttlMs }));
         this.lock = message.payload.lock && { owner: message.payload.lock.owner, expiresAt: now + message.payload.lock.ttlMs };
         return this.save();
       }
       case "bye":
-        return this.note(`${peer.name} left the room.`);
+        f.isClosed = true;
+        this.stop();
+        this.note(`${peer.name} left, so this room is closed. It is just you and your Claude again.`);
+        return this.save();
     }
   }
-  arrive(item) {
-    if ([...this.inbox.values()].filter((i) => i.status === "waiting").length >= 20)
+  /** Something that needs this side's Claude: now, or after the person has allowed it. */
+  want(news, why) {
+    if (this.file.trust && this.file.sharing)
+      return this.push(news);
+    if (this.held.length >= 20)
       return;
-    this.inbox.set(item.id, item);
+    this.held.push(() => this.push(news));
+    this.note(`${why} Type /room allow to let it.`);
+  }
+  allow() {
+    this.notPaused();
+    const held = this.held;
+    this.held = [];
+    for (const run3 of held)
+      run3();
+    return held.length;
+  }
+  // ---- what the session shows
+  shown(n) {
+    this.feed = this.feed.filter((item) => item.n !== n);
     this.changed();
+  }
+  /** The pieces of a live turn from number `from` on, waiting for up to `ms` when there are none yet. */
+  async live(turn, from, ms) {
+    const until = Date.now() + Math.min(ms, 25e3);
+    for (; ; ) {
+      const live = this.lives.get(turn);
+      const pieces = live?.pieces.slice(from) ?? [];
+      const left = until - Date.now();
+      if (!live || live.final !== null || pieces.length || left <= 0) {
+        return { pieces, next: from + pieces.length, final: live?.final ?? null, isOver: !live || live.final !== null };
+      }
+      await this.until(left);
+    }
+  }
+  /** The change itself, for the Claude that reviews it. */
+  reviewText(id2) {
+    const p = this.reviews.get(id2);
+    if (!p)
+      throw new Error("That review is no longer open.");
+    return { diff: Buffer.from(p.diff, "base64").toString(), message: p.message, change: p.kind, from: this.friend };
+  }
+  /** Waits for a verdict, for up to `ms`. */
+  async wait(id2, ms) {
+    const until = Date.now() + Math.min(ms, 25e3);
+    for (; ; ) {
+      const p = this.proposals.get(id2);
+      if (p && p.status !== "pending")
+        return { status: p.status, reason: p.reason };
+      const left = until - Date.now();
+      if (left <= 0)
+        return null;
+      await this.until(left);
+    }
+  }
+  // ---- the shared project
+  async shareProject(cwd, isOn) {
+    const f = this.open;
+    if (!isOn)
+      return this.share.end();
+    if (!f.peer)
+      throw new Error("Your friend has not joined yet. Share the project when they are here.");
+    if (f.isClosed)
+      throw new Error(`${this.friend} left the room.`);
+    this.notPaused();
+    return { ...await this.share.begin(cwd), isOnline: this.link !== null };
   }
   // ---- claims and the push lock: the host decides, the guest asks
   get claims() {
@@ -1187,14 +2013,14 @@ var Room = class {
     if (this.open.role !== "host" || !this.link)
       return;
     const now = Date.now();
-    this.send("state", {
+    this.post("state", {
       claims: this.claims.map((c) => ({ path: c.path, owner: c.owner, ttlMs: c.expiresAt - now })),
       lock: this.lock && this.lock.expiresAt > now ? { owner: this.lock.owner, ttlMs: this.lock.expiresAt - now } : null
     });
   }
   askHost(type, payload) {
     return new Promise((resolve, reject) => {
-      const id2 = this.send(type, payload);
+      const id2 = this.mustPost(type, payload);
       const done = (r) => {
         clearTimeout(timer);
         this.replies.delete(id2);
@@ -1220,120 +2046,17 @@ var Room = class {
     if (this.open.role === "guest") {
       if (!release)
         return this.askHost("claim.request", { paths: paths2 });
-      this.send("claim.release", { paths: paths2 });
+      this.mustPost("claim.release", { paths: paths2 });
       return { ok: true, reason: "" };
     }
     const result2 = release ? (this.releaseFor(this.me, paths2), { ok: true, reason: "" }) : this.claimFor(this.me, paths2);
     this.shareState();
     return result2;
   }
-  // ---- questions between the Claudes
-  ask(text3, hops = 0) {
-    this.notPaused();
-    fewEnough(hops);
-    for (const [id3, asked] of this.asked)
-      if (asked.text === text3)
-        return id3;
-    const id2 = this.send("ask", { text: text3, hops });
-    this.asked.set(id2, { text: text3, answer: null });
-    this.keep("chat", { id: id2, at: Date.now(), who: "me", author: "claude", text: `Question: ${text3}` });
-    this.logSent("your Claude's question", text3);
-    return id2;
-  }
-  answer(id2, text3) {
-    const item = this.inbox.get(id2);
-    if (item?.kind !== "ask" || item.status === "done")
-      throw new Error("That question is no longer open.");
-    this.notPaused();
-    const cut = text3.slice(0, MAX_TEXT);
-    this.send("answer", { askId: id2, text: cut });
-    item.status = "done";
-    this.keep("chat", { id: randomUUID2(), at: Date.now(), who: "me", author: "claude", text: cut });
-    this.logSent("your Claude's answer", cut);
-  }
-  /** From the person, with /room task, or from their Claude, with give_task. */
-  task(text3, author = "human", hops = 0) {
-    if (author === "claude") {
-      this.notPaused();
-      fewEnough(hops);
-      for (const [id3, task] of this.tasks)
-        if (task.text === text3 && task.result === null)
-          return id3;
-    }
-    const id2 = this.send("task", { text: text3, author, hops });
-    this.tasks.set(id2, { text: text3, result: null });
-    this.keep("chat", { id: id2, at: Date.now(), who: "me", author, text: `Task for ${this.open.peer.name}'s Claude: ${text3}` });
-    this.logSent(author === "human" ? "your task" : "your Claude's task", text3);
-    return id2;
-  }
-  finishTask(id2, text3) {
-    const item = this.inbox.get(id2);
-    if (item?.kind !== "task" || item.status === "done")
-      throw new Error("That task is no longer open.");
-    this.notPaused();
-    const cut = text3.slice(0, MAX_TEXT);
-    this.send("task.result", { taskId: id2, text: cut });
-    item.status = "done";
-    this.keep("chat", { id: randomUUID2(), at: Date.now(), who: "me", author: "claude", text: `Task finished: ${cut}` });
-    this.logSent("your Claude's task summary", cut);
-  }
-  /** Waits for an answer or a verdict, for up to `ms`. */
-  async wait(id2, ms) {
-    const until = Date.now() + Math.min(ms, 25e3);
-    for (; ; ) {
-      const answer = this.asked.get(id2)?.answer ?? this.tasks.get(id2)?.result;
-      if (typeof answer === "string")
-        return { answer };
-      const p = this.proposals.get(id2);
-      if (p && p.status !== "pending")
-        return { status: p.status, reason: p.reason };
-      const left = until - Date.now();
-      if (left <= 0)
-        return null;
-      await new Promise((resolve) => {
-        const wake = () => {
-          clearTimeout(timer);
-          this.watchers.delete(wake);
-          resolve();
-        };
-        const timer = setTimeout(wake, left);
-        this.watchers.add(wake);
-      });
-    }
-  }
-  /** Hands one item to one session. Without an id it is the automatic pick-up, which the person must have turned on. */
-  async take(cwd, id2) {
-    if (!await this.isInRoom(cwd) || !id2 && this.open.paused)
-      return null;
-    const isAllowed = (i) => i.kind === "task" ? this.open.trust === true : this.open.auto;
-    const item = id2 ? this.inbox.get(id2) : [...this.inbox.values()].find((i) => i.status === "waiting" && isAllowed(i));
-    if (!item || item.status !== "waiting" && item.status !== "held")
-      return null;
-    item.status = "taken";
-    this.changed();
-    return {
-      id: item.id,
-      kind: item.kind,
-      from: this.open.peer.name,
-      text: item.kind !== "review" ? item.text : Buffer.from(item.proposal.diff, "base64").toString(),
-      message: item.kind === "review" ? item.proposal.message : "",
-      change: item.kind === "review" ? item.proposal.kind : "",
-      author: item.kind === "review" ? "claude" : item.author,
-      hops: item.kind === "review" ? 0 : item.hops
-    };
-  }
-  /** The session could not use it, or the person passed. */
-  settle(id2, status2) {
-    const item = this.inbox.get(id2);
-    if (item && item.status !== "done")
-      item.status = status2;
-    this.changed();
-  }
   // ---- proposing, reviewing and the gate
   async propose(cwd, kind, message, remote, isDryRun) {
     const repo = await this.needRoomRepo(cwd);
-    if (!isDryRun)
-      this.notPaused();
+    this.notPaused();
     let change2;
     if (kind === "commit") {
       change2 = await stagedChange(repo.top);
@@ -1371,50 +2094,53 @@ var Room = class {
       files: change2.files,
       ttlMs: this.approvalMs
     };
-    const id2 = this.send("propose", payload);
-    this.proposals.set(id2, { ...payload, id: id2, status: "pending", reason: "", expiresAt: 0 });
-    this.note(`Your Claude asked to ${kind}: ${payload.message} (${change2.files.length} files)`);
+    const id2 = this.deliver("propose", payload);
+    this.proposals.set(id2, { ...payload, id: id2, status: "pending", reason: "", expiresAt: 0, at: Date.now() });
     this.logSent(`${kind} for review`, `${payload.message}
 
 ${diffText}`);
     return { id: id2, diffHash: change2.diffHash };
   }
   review(id2, approve, reason2) {
-    const item = this.inbox.get(id2);
-    if (item?.kind !== "review" || item.status === "done")
+    const p = this.reviews.get(id2);
+    if (!p)
       throw new Error("That review is no longer open.");
     this.notPaused();
-    const { head, diffHash, kind } = item.proposal;
     const words = reason2.slice(0, 4e3);
-    this.send("review", { proposalId: id2, approve, reason: words, head, diffHash });
-    item.status = "done";
-    this.note(`Your Claude ${approve ? "approved" : "rejected"} the ${kind}: ${words}`);
+    this.deliver("review", { proposalId: id2, approve, reason: words, head: p.head, diffHash: p.diffHash });
+    this.reviews.delete(id2);
+    if (approve) {
+      this.open.reviewed = [...this.open.reviewed ?? [], { head: p.head, diffHash: p.diffHash }].slice(-KEEP);
+      this.save();
+    }
+    this.feed = this.feed.filter((i) => i.kind !== "review" || i.id !== id2);
+    this.changed();
     this.logSent("your Claude's review", words);
   }
   claimedByPeer(files) {
     const hits = this.claims.filter((c) => c.owner !== this.me && files.some((f) => overlaps(f, c.path)));
-    return hits.length ? `${this.label(hits[0].owner)} has claimed ${hits.map((c) => c.path).join(", ")}. Use ask_peer to agree who edits it.` : null;
-  }
-  async isInRoom(cwd) {
-    if (!this.file)
-      return false;
-    return (await findRepo(cwd))?.common === this.file.repo.common;
+    return hits.length ? `${this.label(hits[0].owner)} has claimed ${hits.map((c) => c.path).join(", ")}. Agree in the room who edits it.` : null;
   }
   async needRoomRepo(cwd) {
-    const repo = await this.needRepo(cwd);
-    if (repo.common !== this.open.repo.common)
-      throw new Error(`Your room is for ${this.open.repo.top}, not this repository.`);
+    if (!this.isSameProject)
+      throw new Error(`Claims and reviews need the same git project open on both sides, and ${this.friend}'s side has another one or none.`);
+    const repo = await findRepo(cwd);
+    if (repo?.common !== this.open.repo.common)
+      throw new Error(`The room is about ${this.open.repo.top}, not this folder.`);
     return repo;
   }
   async judge(cwd, command) {
     if (!this.file)
       return { action: "pass" };
-    const isControl = command.includes(`.${NAME}`) || command.includes(this.dir) || new RegExp(`${NAME}\\S*["']?\\s+(create|join|leave|stop)\\b`).test(command);
+    const isControl = command.includes(`.${NAME}`) || command.includes(this.dir) || new RegExp(`${NAME}\\S*["']?\\s+(create|join|leave|stop|relay)\\b`).test(command);
     if (isControl)
       return deny("Only the user may open, join or leave a room, or touch its files.");
+    if (!this.isSameProject)
+      return { action: "pass" };
+    const mine = this.file.repo;
     const repo = await findRepo(cwd);
-    if (repo?.common !== this.file.repo.common) {
-      const reaches = command.toLowerCase().includes(path4.basename(this.file.repo.top).toLowerCase());
+    if (repo?.common !== mine.common) {
+      const reaches = command.toLowerCase().includes(path4.basename(mine.top).toLowerCase());
       const elsewhere = readGitCommand(command);
       return reaches && elsewhere.kind === "refuse" ? deny(`That reaches into the room's repository. ${elsewhere.reason}`) : { action: "pass" };
     }
@@ -1470,7 +2196,7 @@ ${diffText}`);
     const verdict = await this.judge(cwd, command);
     if (verdict.action !== "ok")
       return verdict;
-    const ticket = randomUUID2();
+    const ticket = randomUUID3();
     this.tickets.set(ticket, verdict.ticket);
     return { action: "confirm", ticket, summary: verdict.summary, needsPerson: this.open.confirm !== false };
   }
@@ -1484,8 +2210,10 @@ ${diffText}`);
       this.tickets.delete(id2);
       return { ok: false, reason: verdict.action === "deny" ? verdict.reason : "The change is different now. Start again." };
     }
-    if (!ticket.push)
+    if (!ticket.push) {
+      ticket.begunAt = Date.now();
       return { ok: true, reason: "" };
+    }
     const locked = this.open.role === "host" ? this.lockFor(this.me) : await this.askHost("lock.request", {});
     if (!locked.ok)
       this.tickets.delete(id2);
@@ -1504,8 +2232,8 @@ ${diffText}`);
     if (ticket.push) {
       if (this.file.role === "host")
         this.lock = null;
-      else if (this.link)
-        this.send("lock.release", {});
+      else
+        this.post("lock.release", {});
       if (p && repo && !(await outgoing(repo.top, ticketRemote(ticket.command))).commits.length)
         p.status = "used";
       return this.shareState();
@@ -1514,6 +2242,8 @@ ${diffText}`);
     if (made && p && made.parent === p.head && made.diffHash === p.diffHash) {
       p.status = "used";
       this.open.approvedCommits = [...this.open.approvedCommits, made.oid].slice(-KEEP);
+      this.save();
+      return this.share.committed(repo.top);
     }
     this.save();
   }
@@ -1522,87 +2252,213 @@ ${diffText}`);
       return { ok: true, reason: "" };
     if (repoPath(this.dir, cwd, file) !== null)
       return { ok: false, reason: "Only the user may touch the room's files." };
-    const repo = await findRepo(this.file.repo.top);
+    if (!this.isSameProject)
+      return { ok: true, reason: "" };
+    const mine = this.file.repo;
+    const repo = await findRepo(mine.top);
     const p = repo && repoPath(repo.top, cwd, file);
-    const here = p ?? await findRepo(path4.dirname(path4.resolve(cwd, file))).then((r) => r?.common === this.file?.repo.common ? repoPath(r.top, cwd, file) : null);
+    const here = p ?? await findRepo(path4.dirname(path4.resolve(cwd, file))).then((r) => r?.common === mine.common ? repoPath(r.top, cwd, file) : null);
     const blocked = here ? this.claimedByPeer([here]) : null;
     return { ok: !blocked, reason: blocked ?? "" };
   }
-  /** May a turn that the friend's message started read this? Only ordinary, shared files of the repository. */
+  /** May a turn that the friend's side started read this? Only ordinary files of the project. */
   async canRead(cwd, file) {
     if (!this.file)
       return false;
     const repo = await findRepo(cwd);
-    if (repo?.common !== this.file.repo.common)
-      return false;
-    const p = repoPath(repo.top, cwd, file);
-    return p !== null && !SENSITIVE.test(p) && !await isIgnored(repo.top, p);
+    const p = repoPath(repo?.top ?? cwd, cwd, file);
+    return p !== null && !SENSITIVE.test(p) && !(repo && await isIgnored(repo.top, p));
   }
-  /** May a task from the friend change this? As `canRead`, and nothing that would run by itself. */
+  /** May it change this? As `canRead`, and nothing that would run by itself. */
   async canEdit(cwd, file) {
     if (!await this.canRead(cwd, file))
       return false;
-    const repo = await findRepo(cwd);
-    return !RUNS_ITSELF.test(repoPath(repo.top, cwd, file) ?? ".claude");
+    return !RUNS_ITSELF.test(repoPath((await findRepo(cwd))?.top ?? cwd, cwd, file) ?? ".claude");
   }
   /** With the `rev` of an earlier view, answers just the number while nothing has changed. */
-  async view(cwd, seen = -1) {
+  async view(cwd, session, seen = -1) {
+    const isHere = this.file?.session === session && session !== "";
+    if (isHere) {
+      this.seenAt = Date.now();
+      if (this.file.cwd !== cwd) {
+        await this.look(cwd);
+        this.save();
+      }
+    }
     const f = this.file;
     if (seen === this.rev)
       return { rev: this.rev };
     if (!f)
       return { rev: this.rev, room: null };
     const now = Date.now();
+    const active = [...this.lives.values()].findLast((l) => l.final === null);
     return {
       rev: this.rev,
       room: {
-        inRepo: await this.isInRoom(cwd),
-        repo: f.repo.top,
-        role: f.role,
+        isHere,
         name: f.name,
-        peer: f.peer && { name: f.peer.name, online: this.link !== null, fingerprint: fingerprint(f.peer.key) },
+        slug: slugOf(f.name),
+        isClosed: f.isClosed,
+        code: f.role === "host" && !f.peer ? f.code : null,
+        peer: f.peer && { name: f.peer.name, slug: slugOf(f.peer.name), isOnline: this.isOnline, fingerprint: fingerprint(f.peer.key) },
         fingerprint: fingerprint(this.me),
+        trouble: this.link ? null : this.trouble?.kind ?? null,
+        repo: f.repo?.top ?? null,
+        isSameProject: this.isSameProject,
+        shared: this.share.view(),
         sharing: f.sharing,
-        paused: f.paused,
-        auto: f.auto,
-        reading: f.reading !== false,
-        trust: f.trust === true,
-        guard: f.guard !== false,
-        confirm: f.confirm !== false,
-        claims: this.claims.map((c) => ({ path: c.path, mine: c.owner === this.me, minutesLeft: Math.ceil((c.expiresAt - now) / 6e4) })),
+        always: f.always,
+        live: f.live,
+        trust: f.trust,
+        guard: f.guard,
+        confirm: f.confirm,
+        turns: f.turns,
+        claims: this.claims.map((c) => ({ path: c.path, isMine: c.owner === this.me, minutesLeft: Math.ceil((c.expiresAt - now) / 6e4) })),
         pushing: this.lock && this.lock.expiresAt > now ? this.label(this.lock.owner) : null,
-        waiting: [...this.inbox.values()].filter((i) => i.status === "waiting" || i.status === "held").map((i) => ({
-          id: i.id,
-          kind: i.kind,
-          text: i.kind !== "review" ? i.text : `${i.proposal.kind}: ${i.proposal.message}`
-        })),
-        // Long entries are cut for the pane only. The files in logFolder hold every word that was sent.
-        chat: this.chat.slice(-60).map((c) => ({ ...c, text: c.text.slice(0, 4e3) })),
-        sent: this.sent.slice(-30).map((s) => ({ ...s, text: s.text.slice(0, 4e3), length: s.text.length })),
-        logFolder: path4.join(this.dir, "rooms", f.id)
+        held: this.held.length,
+        feed: isHere ? this.feed.map((i) => i.kind === "live" ? { ...i, isOver: (this.lives.get(i.turn)?.final ?? null) !== null || !this.lives.has(i.turn) } : i) : [],
+        /** The end of what the friend's Claude is saying or doing, for the line above the prompt. */
+        doing: isHere && active ? active.pieces.slice(-12).map((p) => p.text).join("").trim().slice(-160) : ""
       }
     };
   }
+  sentLog() {
+    return { sent: this.sent, folder: path4.join(this.dir, "rooms", this.open.id.slice(0, 16)) };
+  }
 };
-var hopsOf = (n) => Number.isSafeInteger(n) && n >= 0 ? n : 0;
-var fewEnough = (hops) => {
-  if (hops > MAX_HOPS)
-    throw new Error("The two Claudes have gone back and forth many times without a person. Finish here and tell the user where things stand.");
-};
+var slugOf = (name) => /[\p{L}\p{N}]+/u.exec(name.normalize("NFKC"))?.[0].toLowerCase() ?? "friend";
+var ended = (turns) => `The two Claudes answered each other ${turns} times without either of you, so they stopped here. Say "@claudes carry on" to continue.`;
 var ticketRemote = (command) => {
   const parsed = readGitCommand(command);
   return parsed.kind === "push" ? parsed.remote : "origin";
 };
 var list2 = (files) => files.length > 5 ? `${files.slice(0, 5).join(", ")} and ${files.length - 5} more` : files.join(", ");
 
+// packages/daemon/dist/api.js
+var apiFile = (dir) => path5.join(dir, "api.json");
+var text2 = (args, name) => {
+  const value = args[name];
+  if (typeof value !== "string" || !value)
+    throw new Error(`${name} is missing`);
+  return value;
+};
+var oneOf2 = (args, name, ...values) => {
+  if (!values.includes(args[name]))
+    throw new Error(`${name} must be one of: ${values.join(", ")}`);
+  return args[name];
+};
+var routes = (room, stop) => ({
+  view: (a) => room.view(text2(a, "cwd"), text2(a, "session"), typeof a.rev === "number" ? a.rev : void 0),
+  create: (a) => room.create(text2(a, "cwd"), String(a.session ?? ""), String(a.name ?? "")),
+  join: (a) => room.join(text2(a, "cwd"), String(a.session ?? ""), text2(a, "code"), String(a.name ?? "")),
+  move: (a) => room.move(text2(a, "cwd"), text2(a, "session")),
+  leave: () => room.leave(),
+  relay: (a) => room.setRelay(text2(a, "address")),
+  set: (a) => room.setting(oneOf2(a, "name", ...SWITCHES), a.value === true),
+  turns: (a) => room.setTurns(Number(a.value)),
+  safe: (a) => room.safe(a.value === true),
+  say: (a) => room.say(oneOf2(a, "author", "human", "claude"), String(a.text ?? ""), {
+    ask: a.ask === true,
+    hops: Number(a.hops) || 0,
+    turn: typeof a.turn === "string" ? a.turn : void 0
+  }),
+  "show-live": (a) => room.showLive(text2(a, "turn"), oneOf2(a, "part", "doing", "text"), String(a.text ?? "")),
+  shown: (a) => room.shown(Number(a.n)),
+  live: (a) => room.live(text2(a, "turn"), Number(a.from) || 0, Number(a.ms) || 0),
+  share: (a) => room.shareProject(text2(a, "cwd"), a.isOn !== false),
+  allow: () => ({ count: room.allow() }),
+  sent: () => room.sentLog(),
+  "review-text": (a) => room.reviewText(text2(a, "id")),
+  wait: async (a) => ({ result: await room.wait(text2(a, "id"), Number(a.ms) || 0) }),
+  claim: (a) => {
+    if (!Array.isArray(a.paths) || !a.paths.every((p) => typeof p === "string" && p))
+      throw new Error("paths must be a list of files");
+    return room.claim(text2(a, "cwd"), a.paths, a.release === true);
+  },
+  propose: (a) => room.propose(text2(a, "cwd"), oneOf2(a, "kind", "commit", "push"), text2(a, "message"), typeof a.remote === "string" && a.remote ? a.remote : "origin", a.isDryRun === true),
+  review: (a) => room.review(text2(a, "id"), a.approve === true, typeof a.reason === "string" ? a.reason : ""),
+  gate: (a) => room.gate(text2(a, "cwd"), text2(a, "command")),
+  begin: (a) => room.begin(text2(a, "ticket")),
+  end: (a) => room.end(text2(a, "ticket")),
+  "check-edit": (a) => room.checkEdit(text2(a, "cwd"), text2(a, "file")),
+  "can-read": async (a) => ({ ok: await room.canRead(text2(a, "cwd"), text2(a, "file")) }),
+  "can-edit": async (a) => ({ ok: await room.canEdit(text2(a, "cwd"), text2(a, "file")) }),
+  stop
+});
+async function serveApi(room, dir, onStop) {
+  const token = randomBytes2(32).toString("base64url");
+  const expected = Buffer.from(`Bearer ${token}`);
+  let port = 0;
+  let lastUsed = Date.now();
+  const stop = () => {
+    rmSync3(apiFile(dir), { force: true });
+    setTimeout(onStop, 50);
+  };
+  const handlers = routes(room, stop);
+  const server = createServer((request, response) => {
+    const reply = (status2, value) => {
+      response.writeHead(status2, { "content-type": "application/json" }).end(JSON.stringify(value ?? {}));
+    };
+    const given = Buffer.from(request.headers.authorization ?? "");
+    const isLocal = request.headers.host === `127.0.0.1:${port}` && request.headers.origin === void 0;
+    if (!isLocal || request.method !== "POST" || given.length !== expected.length || !timingSafeEqual2(given, expected)) {
+      return reply(403, { error: "forbidden" });
+    }
+    lastUsed = Date.now();
+    const name = (request.url ?? "").slice(1);
+    const handler = Object.hasOwn(handlers, name) ? handlers[name] : void 0;
+    if (!handler)
+      return reply(404, { error: "unknown call" });
+    const chunks = [];
+    let size2 = 0;
+    request.on("data", (chunk) => {
+      size2 += chunk.length;
+      if (size2 > 1 << 20)
+        request.destroy();
+      else
+        chunks.push(chunk);
+    });
+    request.on("end", async () => {
+      try {
+        const args = JSON.parse(Buffer.concat(chunks).toString() || "{}");
+        if (typeof args !== "object" || args === null)
+          throw new Error("bad request");
+        reply(200, await handler(args));
+      } catch (error) {
+        reply(400, { error: error.message });
+      }
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  port = server.address().port;
+  writeJson(apiFile(dir), { port, token, pid: process.pid, version: VERSION });
+  return { server, lastUsed: () => lastUsed };
+}
+async function callApi(info, name, args = {}, timeoutMs = 3e4) {
+  const response = await fetch(`http://127.0.0.1:${info.port}/${name}`, {
+    method: "POST",
+    body: JSON.stringify(args),
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: { authorization: `Bearer ${info.token}` }
+  });
+  const value = await response.json();
+  if (!response.ok)
+    throw new Error(value.error);
+  return value;
+}
+
 // packages/daemon/dist/cli.js
 var HOUR = 36e5;
 var OPEN_NOTE = "The room is open: your friend and their Claude can use your Claude for anything it can do here. Type /room safe on in Claude Code to limit that.";
-var HELP = `${NAME} ${VERSION}: a room for two people and their Claudes, on your own computers.
+var HELP = `${NAME} ${VERSION}: a room for two people and their Claudes. In Claude Code, use /room instead.
 
-  ${NAME} create [your name]        open a room for this repository and print an invite code
-  ${NAME} join <code> [your name]   join a friend's room for this repository
-  ${NAME} status                    who is here, what is claimed, what is shared
+  ${NAME} create [your name]        open a room and print its code
+  ${NAME} join <code> [your name]   join a friend's room
+  ${NAME} status                    who is here
+  ${NAME} relay <address>           use this relay for the rooms you create
   ${NAME} doctor                    check that this computer is ready
   ${NAME} leave                     leave the room
   ${NAME} stop                      stop the background program (the room is kept)`;
@@ -1611,7 +2467,7 @@ async function running(dir) {
   if (!info)
     return null;
   try {
-    await callApi(info, "view", { cwd: process.cwd() }, 3e3);
+    await callApi(info, "view", { cwd: process.cwd(), session: "cli" }, 3e3);
     return info;
   } catch {
     return null;
@@ -1635,7 +2491,7 @@ async function up(dir) {
       await new Promise((resolve) => setTimeout(resolve, 100));
   }
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "run"], {
-    cwd: homedir2(),
+    cwd: homedir3(),
     env: { ...process.env, ROOM_DATA_DIR: dir },
     detached: true,
     stdio: "ignore",
@@ -1659,18 +2515,20 @@ async function run2(dir) {
     process.exit(0);
   };
   const api = await serveApi(room, dir, quit);
-  await room.start();
+  room.start();
   setInterval(() => {
     const idle = Date.now() - api.lastUsed();
-    if (idle > (existsSync(path5.join(dir, "room.json")) ? 12 * HOUR : HOUR / 6))
+    if (idle > (existsSync2(path6.join(dir, "room.json")) ? 12 * HOUR : HOUR / 6))
       quit();
   }, 6e4);
 }
-var gitName = () => {
+var myName = (words) => {
+  if (words.length)
+    return words.join(" ");
   try {
-    return execFileSync("git", ["config", "user.name"], { windowsHide: true }).toString().trim();
+    return execFileSync("git", ["config", "user.name"], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).toString().trim() || userInfo2().username;
   } catch {
-    return "";
+    return userInfo2().username;
   }
 };
 async function doctor(dir) {
@@ -1680,62 +2538,64 @@ async function doctor(dir) {
   try {
     lines2.push([true, execFileSync("git", ["--version"], { windowsHide: true }).toString().trim()]);
   } catch {
-    lines2.push([false, "git was not found"]);
+    lines2.push([true, "git was not found: rooms work, but not claims and reviews"]);
   }
-  const addresses = localAddresses();
-  lines2.push([addresses.length > 0, addresses.length ? `Addresses a friend could use: ${addresses.join(", ")}` : "No Wi-Fi or Tailscale address found"]);
-  lines2.push([true, addresses.some((a) => a.startsWith("100.")) ? "Tailscale address found: works between homes" : "No Tailscale address: only works on the same network"]);
+  const relay = relayFor(dir);
+  const isThere = relay === "" || await isRelay(relay);
+  lines2.push([isThere, !relay ? "No relay is set, so this computer can join rooms but not create them" : `Relay ${relay} ${isThere ? "answers" : "does not answer"}`]);
   const info = await running(dir);
   lines2.push([true, info ? `Background program running, version ${info.version}` : "Background program not running (it starts when needed)"]);
   lines2.push([true, `Data folder: ${dir}`]);
   for (const [ok, line2] of lines2)
     console.log(`${ok ? "ok " : "NO "} ${line2}`);
-  if (process.platform === "win32")
-    console.log("    If a friend cannot join, allow Node.js on private networks in Windows Firewall.");
   if (lines2.some(([ok]) => !ok))
     process.exitCode = 1;
 }
 async function status(info) {
-  const { room } = await callApi(info, "view", { cwd: process.cwd() });
+  const { room } = await callApi(info, "view", { cwd: process.cwd(), session: "cli" });
   if (!room)
     return console.log("No room is open.");
-  console.log(`Room for ${room.repo}, you are ${room.name} (${room.role})`);
-  console.log(room.peer ? `${room.peer.name}: ${room.peer.online ? "online" : "offline"}, key ${room.peer.fingerprint}` : "Waiting for your friend to join");
-  console.log(`Sharing your session: ${room.sharing ? room.paused ? "paused" : "on" : "off"}`);
-  for (const c of room.claims)
-    console.log(`claimed by ${c.mine ? "you" : room.peer?.name}: ${c.path} (${c.minutesLeft} min left)`);
+  console.log(`You are ${room.name}.${room.isClosed ? " This room is closed." : ""}`);
+  console.log(room.peer ? `${room.peer.name}: ${room.peer.isOnline ? "online" : "offline"}, key ${room.peer.fingerprint}` : "Waiting for your friend to join");
 }
 async function main() {
   const [command = "help", ...rest] = process.argv.slice(2);
-  const dir = path5.resolve(dataDir());
+  const dir = path6.resolve(dataDir());
   const cwd = process.cwd();
   switch (command) {
     case "run":
       return run2(dir);
     // Used by the plugin. Starts nothing when there is no room and none is asked for.
     case "up": {
-      const roomFile = path5.join(dir, "room.json");
-      const info = rest[0] === "--if-room" && !existsSync(roomFile) ? null : await up(dir);
+      const roomFile = path6.join(dir, "room.json");
+      const info = rest[0] === "--if-room" && !existsSync2(roomFile) ? null : await up(dir);
       return console.log(JSON.stringify({ roomFile, version: VERSION, info }));
     }
     case "create": {
-      const { invite } = await callApi(await up(dir), "create", { cwd, name: rest.join(" ") || gitName() || "Host" });
-      return console.log(`Send this code to your friend privately. It works once, for 24 hours:
+      const { code } = await callApi(await up(dir), "create", { cwd, name: myName(rest) });
+      return console.log(`Send this to your friend privately. It works once, for 24 hours:
 
-${invite}
+/room join ${code}
 
-${OPEN_NOTE}`);
+${OPEN_NOTE}
+
+Type /room here in Claude Code to bring the room there.`);
     }
     case "join": {
       if (!rest[0])
-        throw new Error('Paste the invite code after "join".');
-      const joined = await callApi(await up(dir), "join", { cwd, code: rest[0], name: rest.slice(1).join(" ") || gitName() || "Guest" }, 9e4);
-      return console.log(`Joined ${joined.peer}'s room. Their key is ${joined.fingerprint}.
+        throw new Error('Paste the code after "join".');
+      const joined = await callApi(await up(dir), "join", { cwd, code: rest[0], name: myName(rest.slice(1)) });
+      return console.log(`${joined.peer ? `Joined ${joined.peer}'s room.` : "Joined. Your friend is not there yet: it connects by itself when they are."}
 
-${OPEN_NOTE}`);
+${OPEN_NOTE}
+
+Type /room here in Claude Code to bring the room there.`);
     }
     case "status":
-      return existsSync(path5.join(dir, "room.json")) ? status(await up(dir)) : console.log("No room is open.");
+      return existsSync2(path6.join(dir, "room.json")) ? status(await up(dir)) : console.log("No room is open.");
+    case "relay":
+      await callApi(await up(dir), "relay", { address: rest[0] ?? "" });
+      return console.log("Rooms you create now use this relay.");
     case "doctor":
       return doctor(dir);
     case "leave":
@@ -1755,5 +2615,7 @@ ${OPEN_NOTE}`);
 }
 main().catch((error) => {
   console.error(error.message);
-  process.exit(1);
+  if (process.argv[2] === "run")
+    process.exit(1);
+  process.exitCode = 1;
 });

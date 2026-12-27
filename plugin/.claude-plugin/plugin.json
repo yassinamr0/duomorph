@@ -1,7 +1,7 @@
 {
   "name": "duomorph",
-  "version": "0.1.0",
-  "description": "A room for two people and their Claudes: a shared chat pane, file claims, and commits the other Claude has to approve.",
+  "version": "0.3.0",
+  "description": "A group chat for two people and both their Claudes, in your Claude Code thread. One code, no accounts, end-to-end encrypted.",
   "author": { "name": "yassinamr0" },
   "license": "MIT",
   "network": { "hosts": ["127.0.0.1"] },

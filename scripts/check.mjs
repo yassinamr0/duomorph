@@ -16,12 +16,13 @@ need(read('packages/daemon/src/config.ts').includes(`VERSION = '${version}'`), '
 need(read('CHANGELOG.md').includes(`## ${version}`), `CHANGELOG.md has no "## ${version}" section`)
 const tag = process.argv[2]
 need(!tag || tag === `v${version}`, `the tag ${tag} is not v${version}`)
+need(!tag || /RELAY = '[^']+'/.test(read('packages/daemon/src/config.ts')), 'no relay is set in config.ts, so nobody could open a room')
 need(!tag || !(protocol.private || daemon.private), 'the packages are still marked private, so npm would skip them')
 
 for (const file of ['package.json', 'packages/protocol/package.json', 'packages/daemon/package.json']) {
   for (const name of ['preinstall', 'install', 'postinstall', 'prepare']) need(!json(file).scripts?.[name], `${file} has an install script: ${name}`)
 }
-for (const file of ['plugin/hooks/register.tsx', 'plugin/hooks/daemon.ts']) {
+for (const file of ['plugin/hooks/register.tsx', 'plugin/hooks/words.ts', 'plugin/hooks/daemon.ts']) {
   need(!/\b(npx|npm|pnpm|yarn|bunx|curl|wget)\b|@latest|https:\/\//.test(read(file)), `${file} must not download anything`)
 }
 try {

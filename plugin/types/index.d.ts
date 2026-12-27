@@ -1,28 +1,45 @@
-export type RoomChat = { id: string; at: number; who: 'me' | 'peer' | 'room'; author: 'human' | 'claude' | 'room'; text: string }
-export type RoomView = {
-  inRepo: boolean
-  repo: string
-  role: 'host' | 'guest'
+export type RoomPerson = { name: string; slug: string; isOnline: boolean; fingerprint: string }
+export type RoomNote = { n: number; kind: 'note'; text: string }
+export type RoomChat = { n: number; kind: 'chat'; author: 'human' | 'claude'; text: string; ask: boolean; hops: number; about?: string }
+export type RoomLive = { n: number; kind: 'live'; turn: string; isOver: boolean }
+export type RoomReview = { n: number; kind: 'review'; id: string; change: 'commit' | 'push'; message: string; files: number }
+export type RoomMerge = { n: number; kind: 'merge'; branch: string; files: string[] }
+export type RoomItem = RoomNote | RoomChat | RoomLive | RoomReview | RoomMerge
+export type RoomShared = {
   name: string
-  peer: { name: string; online: boolean; fingerprint: string } | null
+  folder: string | null
+  branch: string
+  waiting: string | null
+  moving: { isMine: boolean; percent: number } | null
+}
+export type RoomView = {
+  isHere: boolean
+  name: string
+  slug: string
+  isClosed: boolean
+  code: string | null
+  peer: RoomPerson | null
   fingerprint: string
+  trouble: string | null
+  repo: string | null
+  isSameProject: boolean
+  shared: RoomShared | null
   sharing: boolean
-  paused: boolean
-  auto: boolean
-  reading: boolean
+  always: boolean
+  live: boolean
   trust: boolean
   guard: boolean
   confirm: boolean
-  claims: { path: string; mine: boolean; minutesLeft: number }[]
+  turns: number
+  claims: { path: string; isMine: boolean; minutesLeft: number }[]
   pushing: string | null
-  waiting: { id: string; kind: 'ask' | 'review' | 'task'; text: string }[]
-  chat: RoomChat[]
-  sent: { at: number; kind: string; text: string; length: number }[]
-  logFolder: string
+  held: number
+  feed: RoomItem[]
+  doing: string
 }
 
 declare module 'claude-code' {
   interface PluginState {
-    'duomorph': { room: Shaped<RoomView | null>; tab: Shaped<'chat' | 'sent'> }
+    'duomorph': { room: Shaped<RoomView | null> }
   }
 }

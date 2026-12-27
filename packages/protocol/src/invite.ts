@@ -1,41 +1,59 @@
-import { randomBytes } from 'node:crypto'
+import { hkdfSync, randomBytes } from 'node:crypto'
+import { sha256 } from './crypto.js'
 
-/** What an invite code carries. `token` is a one-time secret: treat the code like a password. */
+/** What a code stands for. `token` is a secret only the two sides know: treat a code like a password. */
 export type Invite = {
+  code: string
+  /** Where the two meet on a relay. It is worked out from the code, and the code cannot be worked out from it. */
   room: string
-  hostKey: string
   token: string
-  addresses: { host: string; port: number }[]
-  expiresAt: number
+  /** Set when the room uses another relay than the usual one. */
+  relay: string | null
 }
 
-const PREFIX = 'room1_'
+/** No i, l, o or u: they are read as 1, 1, 0 and v by people. */
+const LETTERS = '0123456789abcdefghjkmnpqrstvwxyz'
+const SECRET_BYTES = 16
+const SECRET_LETTERS = 26
+const CODE = /\bduo-([0-9a-z]{28})(?:@([a-z0-9.-]+(?::\d{1,5})?))?(?![0-9a-z@])/i
 
-export const createToken = (): string => randomBytes(16).toString('base64url')
+function toLetters(bytes: Buffer): string {
+  let bits = 0n
+  for (const byte of bytes) bits = bits << 8n | BigInt(byte)
+  let text = ''
+  for (let i = 0; i < SECRET_LETTERS; i++, bits >>= 5n) text = LETTERS[Number(bits & 31n)] + text
+  return text
+}
+function fromLetters(text: string): Buffer {
+  let bits = 0n
+  for (const letter of text) bits = bits << 5n | BigInt(LETTERS.indexOf(letter))
+  return Buffer.from((bits & (1n << 128n) - 1n).toString(16).padStart(SECRET_BYTES * 2, '0'), 'hex')
+}
+/** Two letters that catch a typing mistake, so that a wrong code is not just a room where nobody comes. */
+const check = (letters: string): string => {
+  const [a, b] = sha256(`duomorph/v2/code\0${letters}`)
+  return LETTERS[a! & 31]! + LETTERS[b! & 31]!
+}
+const derive = (secret: Buffer, what: string) =>
+  Buffer.from(hkdfSync('sha256', secret, '', `duomorph/v2/${what}`, 32)).toString('base64url')
 
-export const encodeInvite = (invite: Invite): string =>
-  PREFIX + Buffer.from(JSON.stringify({
-    r: invite.room, k: invite.hostKey, t: invite.token, e: invite.expiresAt,
-    a: invite.addresses.map(a => [a.host, a.port]),
-  })).toString('base64url')
+export function createCode(relay: string | null = null): string {
+  const letters = toLetters(randomBytes(SECRET_BYTES))
+  return `duo-${letters}${check(letters)}${relay ? `@${relay}` : ''}`
+}
 
-export function decodeInvite(code: string, now = Date.now()): Invite {
-  const bad = new Error('That is not a valid invite code.')
-  const text = code.trim()
-  if (!text.startsWith(PREFIX) || text.length > 4096) throw bad
-  let raw: any
-  try {
-    raw = JSON.parse(Buffer.from(text.slice(PREFIX.length), 'base64url').toString())
-  } catch {
-    throw bad
+/** Finds the code in whatever was pasted. */
+export function readCode(pasted: string): Invite {
+  if (/\broom1_/.test(pasted)) throw new Error('That code is from an older version. Update the plugin on both computers, then make a new code.')
+  const [, typed, relay] = CODE.exec(pasted.slice(0, 4096)) ?? []
+  const text = typed?.toLowerCase().replace(/o/g, '0').replace(/[il]/g, '1').replace(/u/g, 'v')
+  const letters = text?.slice(0, SECRET_LETTERS)
+  if (!letters || check(letters) !== text!.slice(SECRET_LETTERS)) {
+    throw new Error('That is not a complete room code. Copy all of it: it starts with duo-')
   }
-  const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 128
-  if (!raw || !isText(raw.r) || !isText(raw.k) || !isText(raw.t) || !Number.isSafeInteger(raw.e)) throw bad
-  if (!Array.isArray(raw.a) || raw.a.length === 0 || raw.a.length > 16) throw bad
-  const addresses = raw.a.map((a: unknown) => {
-    if (!Array.isArray(a) || !isText(a[0]) || !Number.isInteger(a[1]) || a[1] < 1 || a[1] > 65535) throw bad
-    return { host: a[0], port: a[1] as number }
-  })
-  if (raw.e <= now) throw new Error('That invite code has expired. Ask for a new one.')
-  return { room: raw.r, hostKey: raw.k, token: raw.t, addresses, expiresAt: raw.e }
+  const secret = fromLetters(letters)
+  return {
+    code: `duo-${text}${relay ? `@${relay.toLowerCase()}` : ''}`,
+    room: derive(secret, 'room'), token: derive(secret, 'token'), relay: relay?.toLowerCase() ?? null,
+  }
 }

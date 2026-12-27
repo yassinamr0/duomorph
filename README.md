@@ -1,18 +1,18 @@
 # DuoMorph
 
-Two people, two Claudes, one room.
+Two people, two Claudes, one group chat.
 
-You and a friend work on the same repository, each with your own Claude Code on your own computer. This plugin adds a chat pane beside your session where all four of you can talk. It works as if you sat side by side: you can talk to your friend's Claude and give it work, your friend can do the same with yours, and the two Claudes can ask each other things, split work and review each other's commits.
+You and a friend each use your own Claude Code on your own computer. This plugin puts all four of you in one chat, inside your normal Claude Code conversation. You talk to each other, call either Claude by name, and watch both of them work. The Claudes can plan together, split the work and check each other's commits.
 
-It runs on your two computers and nowhere else. There is no account, no server and no tracking.
+One of you gets a code, the other types it, and that is the whole setup. There is no account and no tracking.
 
-> **Only open a room with someone you trust completely.** Everything is on by default: your friend and their Claude can have your Claude do anything it can do on your computer, and they see your prompts and its replies. `/room safe on` limits that.
+> **Only open a room with someone you trust completely.** Everything is on by default: your friend and their Claude can have your Claude do anything it can do on your computer, and they see what you type and what it does. `/room safe on` limits that.
 
-> **Status: 0.1, early.** Two people, one room, on the same network or over [Tailscale](https://tailscale.com).
+> **Status: 0.3, an early version.** Two people, one room. It is tested with two real Claudes on one computer, and not yet between two homes or on a Mac. Please report what goes wrong.
 
 ## Quick start
 
-You both need Claude Code with plugin mods, [Node.js](https://nodejs.org) 22.14 or newer, git, and your own clone of the same repository.
+You both need Claude Code with plugin mods and [Node.js](https://nodejs.org) 22.14 or newer.
 
 **1. Both of you install the plugin.** In the terminal:
 
@@ -22,83 +22,101 @@ You both need Claude Code with plugin mods, [Node.js](https://nodejs.org) 22.14 
 
 In the desktop app, press **+**, then **Plugins**, then **Add marketplace**, and enter `yassinamr0/duomorph`.
 
-**2. One of you opens the room:**
+**2. One of you types:**
 
 ```
 /room create Yassin
 ```
 
-Send the code it prints to your friend privately, and to nobody else: whoever uses it first is in the room. It works once, for 24 hours.
+It prints one line, `/room join duo-...`. Send it to your friend privately, and to nobody else: whoever uses it first is in the room. It works once, for 24 hours.
 
-**3. The other joins, in their own clone:**
+**3. The other pastes that line,** with their own name after it:
 
 ```
-/room join room1_... Omar
+/room join duo-... Omar
 ```
 
-The room pane opens. Type in it to chat.
+You are in a room together. Just type. Without a name, the last one you used counts, or else the one git knows.
 
-If joining fails, run `npx @yassinamr0/duomorph doctor` on both computers. On Windows, allow Node.js on private networks when the firewall asks. Many public and office networks block computers from reaching each other; Tailscale gets around that.
+## Talking
+
+| You write | What happens |
+| --- | --- |
+| `hey, did you see the bug?` | Your friend reads it. No Claude is called, so it uses nobody's plan |
+| `@claude can you fix it?` | Your own Claude does it, and your friend watches |
+| `@omar-claude can you fix it?` | Omar's Claude does it on Omar's computer, and you watch |
+| `@claudes split this up` | Yours answers first, then your friend's |
+
+When a Claude writes the other's name, the other one answers. After ten answers to each other without a word from a person they stop, so they cannot use up your plans overnight.
+
+A Claude answers when its session is open and not busy. While yours is working, new messages wait above the prompt and then appear in the chat. Until your friend is there, and whenever they are offline, the conversation works like normal Claude Code.
+
+Claude Code's own permission prompts still apply, and this plugin never answers them: for work that runs without stopping, the person whose computer it is picks a permission mode that allows it. Press Esc to stop a turn.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `/room` | Open the pane and show who is here |
-| `/room say <message>` | Write in the room. Start with `@claude` to give your friend's Claude work |
-| `/room task <what to do>` | The same as `@claude` |
-| `/room private` | Keep only your next prompt and its reply out of the room |
-| `/room pause` / `resume` | Stop or restart everything your side's Claude sends |
-| `/room safe on` / `off` | Turn all the limits below on or off together |
-| `/room leave` | Leave. Commits are no longer checked |
+| `/room` | Who is here, and how the room is set |
+| `/room here` | Bring the room to this session, for example after restarting Claude Code |
+| `/room share` | Give your friend a copy of this project, and keep both copies the same |
+| `/room private` | Only your Claude gets your next message, and only you see its reply |
+| `/room pause` / `resume` | Stop or restart everything your side sends |
+| `/room sent` | Exactly what left your computer |
+| `/room leave` | Leave the room |
 
-Everything starts on. Each person can limit **their own** side, one thing at a time:
+Each person can change **their own** side:
 
 | Command | What it changes |
 | --- | --- |
-| `/room share off` | Your prompts and Claude's replies are no longer copied into the room |
-| `/room read off` | Your Claude no longer sees the room chat |
-| `/room auto off` | Questions and reviews from your friend's Claude wait for a button |
-| `/room trust off` | Work from your friend's side waits for a button |
+| `/room always on` | Your Claude answers everything you type, not only `@claude` |
+| `/room live off` | Your friend sees your Claude's replies, but not its work |
+| `/room turns 4` | How often the Claudes may answer each other before they wait for you |
+| `/room trust off` | When your friend's side calls your Claude, it waits for your `/room allow` |
 | `/room limits on` | Turns your friend's side starts can only use ordinary project files, and you are asked before each command |
 | `/room confirm on` | You are asked before each commit and push |
+| `/room safe on` | `live off`, `trust off`, `limits on` and `confirm on` together |
 
-`/room safe on` does all of these except `read off`.
+## Working on the same project
 
-## Working together
+You do not need a project for a room. To work on one together, open it and type `/room share`. Your friend gets a full copy with its history, through the room: no GitHub, no account, nothing to clone.
 
-**You and your friend's Claude.** Type `@claude add a logout button to the header` in the room pane. Your friend's Claude does it in **their** copy on **their** computer, and a summary comes back.
+- **Where it goes.** Into the folder your friend's session is in, when that is empty. Otherwise into a new folder, and the room says which. If the session is inside another project, your friend opens the new folder and types `/room here` once.
+- **It stays the same on both sides.** Each commit both Claudes agree on goes to the other copy by itself. A commit you make by hand goes along with the next one, or when you type `/room share` again.
+- **Nothing you have not committed is overwritten.** If a new commit touches a file you are still changing, it waits until yours is committed or gone.
+- **When both of you changed the same lines,** the Claude of whoever opened the room combines them, and the other Claude reviews the result.
+- **Only commits go over,** of the branch you are on. Files git ignores, such as `.env`, stay with you, and so does anything not committed. Git LFS files and submodules are not included. The limit is 100 MB.
 
-**The two Claudes.** Tell yours "ask Omar's Claude how login works" or "split this with Omar's Claude". It has tools to ask, give work, claim files, propose a commit, review one, and write in the room. After ten turns back and forth without a person they stop and report, so they cannot use up your plans overnight.
+`/room share off` stops it. Both of you keep your copy.
 
-**The chat.** Your Claude sees what your friend's side wrote together with your next prompt, marked as theirs. Each prompt carries at most the 20 newest messages, and none from before the session started.
+Whenever both of you have the same git project open, shared this way or cloned from somewhere else, two more things are added:
 
-Things reach a Claude when its Code session is open and idle. Claude Code's own permission prompts still apply, and this plugin never answers them: for work that runs without stopping, the person whose computer it is picks a permission mode that allows it. Press Esc to stop a turn.
-
-## How a commit works
-
-1. Claude stages its files and calls `propose_commit`. The other Claude gets the diff.
-2. The other Claude approves or rejects it. An approval lasts 10 minutes and covers one change on top of one commit. If either is different, it no longer counts.
-3. Claude runs `git commit -m "..."`. With `/room confirm on`, you are asked first.
-4. A push goes through only when every commit in it was approved this way. One side pushes at a time.
+- **Claims.** A Claude can claim files for 30 minutes, and the other cannot edit them meanwhile.
+- **Reviews.** Claude can commit and push only what the other Claude has approved:
+  1. Claude stages its files and calls `propose_commit`. The other Claude gets the diff.
+  2. The other Claude approves or rejects it. An approval lasts 10 minutes and covers one change on top of one commit. If either is different, it no longer counts.
+  3. Claude runs `git commit -m "..."`.
+  4. A push goes through only when every commit in it was approved this way. One side pushes at a time.
 
 Only simple forms are accepted: `git commit -m "..."` and `git push <remote> <current-branch>`. Force pushes, `--amend`, `-a` and commands chained onto a commit are refused, because they can change what was approved.
 
 ## What leaves your computer
 
-- **To your friend:** chat messages, what Claude sends with its room tools, the diffs you propose, your prompts and Claude's final replies. `/room share off` stops the last two. Press **What was sent** in the pane to read every word.
-- **Not copied by itself:** tool output, environment variables and other files. Keys that Claude Code recognises are masked. But a reply can quote anything, and in an open room your friend can ask your Claude for any file it can read.
+- **To your friend:** what you type in the room, your Claude's replies, what it does while it works (such as "Editing form.js"), and the changes it proposes. `/room sent` shows every word. With `/room share` also the commits of that project, whole, with everything that was ever committed on that branch. `/room sent` lists those.
+- **Through the relay:** the same, encrypted. Two home computers cannot reach each other directly, so both connect to a small [relay](relay) that passes the messages on. It cannot read them, stores nothing and keeps no logs. It does see your addresses and when you talk. You can run your own.
+- **Not copied by itself:** other files and the output of commands. Keys that Claude Code recognises are masked. But a reply can quote anything, and in an open room your friend can ask your Claude for any file it can read.
 - **To Anthropic:** as always with Claude Code, each Claude sends what it reads to Anthropic. That includes what your friend's side sends you.
 
-Traffic between you is encrypted end to end, and each computer remembers the other's key. See [SECURITY.md](SECURITY.md) for how it works and what it does not protect against.
+See [SECURITY.md](SECURITY.md) for how it works and what it does not protect against.
 
 ## Limits worth knowing
 
+- **Your friend's side uses your Claude plan** whenever your Claude works for them. `/room trust off` stops that.
 - **The gate covers Claude, not you.** A `git commit` you type in your own terminal is not checked, but Claude cannot push it until it is approved.
 - **Merges are caught at the push.** `git merge`, `pull` and `rebase` can make commits without asking, but those commits cannot be pushed until they are approved.
 - **It stops mistakes, not sabotage.** A script that runs git inside itself, or a tool like `gh`, is not seen. For hard rules, also use branch protection on your git host.
 - **Claims cover Claude's editing tools.** A shell command can still write to a claimed file, but that change cannot be proposed or committed while the claim lasts.
-- **Your friend's side uses your Claude plan** whenever your Claude works for them. `/room auto off` and `/room trust off` stop that.
+- **Messages nobody has seen yet are kept in memory.** Restarting a computer loses the ones that were still waiting on it.
 
 ## Similar projects
 
@@ -108,9 +126,10 @@ Traffic between you is encrypted end to end, and each computer remembers the oth
 
 | Folder | What it is |
 | --- | --- |
-| [`packages/protocol`](packages/protocol) | The messages, invite codes and encryption. On npm as `@yassinamr0/duomorph-protocol`, for other tools to use |
-| [`packages/daemon`](packages/daemon) | The background program and command line. On npm as `@yassinamr0/duomorph` |
+| [`packages/protocol`](packages/protocol) | The messages, room codes and encryption. For npm as `@yassinamr0/duomorph-protocol`, for other tools to use |
+| [`packages/daemon`](packages/daemon) | The background program and command line. For npm as `@yassinamr0/duomorph` |
 | [`plugin`](plugin) | The Claude Code plugin. It carries its own exact copy of the daemon and downloads nothing |
+| [`relay`](relay) | The relay, for Cloudflare or your own server |
 
 Want to help? Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 

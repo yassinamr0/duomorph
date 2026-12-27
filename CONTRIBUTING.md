@@ -15,32 +15,35 @@ npm ci --ignore-scripts
 npm test
 ```
 
-`npm test` builds everything and plays two people with two clones on your computer. It takes about half a minute and needs no Claude account.
+`npm test` builds everything and plays two people with two clones on your computer. It takes about a minute and needs no Claude account.
 
 If you change the plugin, also run `npm run test:plugin`. It needs Claude Code installed, but no login.
 
 ## Where things are
 
-- `packages/protocol`: messages, invite codes, encryption. No network and no files.
-- `packages/daemon`: the background program. `room.ts` holds the rules, `command.ts` reads git commands, `git.ts` asks git, `link.ts` talks to the friend, `api.ts` talks to the plugin.
-- `plugin`: the pane, the `/room` command, Claude's tools and the hooks.
+- `packages/protocol`: messages, room codes, encryption. No network and no files.
+- `packages/daemon`: the background program. `room.ts` holds the rules, `command.ts` reads git commands, `git.ts` asks git, `link.ts` talks to the friend through the relay, `api.ts` talks to the plugin.
+- `plugin`: the chat in the thread, the `/room` command, Claude's tools and the hooks. `words.ts` holds the texts, and `register.tsx` everything that happens.
+- `relay`: the relay, once for Cloudflare and once for Node.js. Both must pass the same tests.
 - [`docs/design.md`](docs/design.md): why it works the way it does.
 
 **After changing `packages/`, run `npm run build` and commit `plugin/daemon/daemon.mjs` and `plugin/hooks/pin.ts` too.** The plugin ships that built file, and CI checks that it matches the source.
 
 ## Try it with two people on one computer
 
-Give each person their own clone and their own data folder. In two terminals:
+Start a relay, and give each person their own folder and data folder. In three terminals:
 
 ```
-ROOM_DATA_DIR=/tmp/person-a claude --plugin-dir /path/to/duomorph/plugin
-ROOM_DATA_DIR=/tmp/person-b claude --plugin-dir /path/to/duomorph/plugin
+node relay/server.mjs
+ROOM_RELAY=127.0.0.1:8787 ROOM_DATA_DIR=/tmp/person-a claude --plugin-dir /path/to/duomorph/plugin
+ROOM_RELAY=127.0.0.1:8787 ROOM_DATA_DIR=/tmp/person-b claude --plugin-dir /path/to/duomorph/plugin
 ```
 
 ## Rules we keep
 
-- Everything that leaves the computer appears in the pane's sent log, and each kind has a switch that stops it.
-- What the friend's side sends never answers a Claude Code permission prompt and is never shown to Claude as the user's words.
+- Everything that leaves the computer appears in `/room sent`, and `/room pause` stops all of it.
+- Talk between people never calls a model. The tests count the calls.
+- What the friend's side sends never answers a Claude Code permission prompt and is never given to Claude as the user's words.
 - New powers for the friend's side come with a limit that `/room safe on` turns on.
 - When a check fails to run, the answer is no.
 - No new runtime dependencies without a very good reason, no install scripts, and no downloading code.

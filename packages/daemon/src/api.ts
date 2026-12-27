@@ -3,7 +3,7 @@ import { rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import path from 'node:path'
 import { VERSION, writeJson } from './config.js'
-import type { Room } from './room.js'
+import { SWITCHES, type Room } from './room.js'
 
 export type ApiInfo = { port: number; token: string; pid: number; version: string }
 export const apiFile = (dir: string) => path.join(dir, 'api.json')
@@ -21,22 +21,26 @@ const oneOf = <T extends string>(args: Args, name: string, ...values: T[]): T =>
 
 /** There is deliberately no call that says "the person confirmed" or that skips the gate. */
 const routes = (room: Room, stop: () => void): Record<string, (a: Args) => unknown> => ({
-  view: a => room.view(text(a, 'cwd'), typeof a.rev === 'number' ? a.rev : undefined),
-  create: a => room.create(text(a, 'cwd'), text(a, 'name')),
-  join: a => room.join(text(a, 'cwd'), text(a, 'code'), text(a, 'name')),
+  view: a => room.view(text(a, 'cwd'), text(a, 'session'), typeof a.rev === 'number' ? a.rev : undefined),
+  create: a => room.create(text(a, 'cwd'), String(a.session ?? ''), String(a.name ?? '')),
+  join: a => room.join(text(a, 'cwd'), String(a.session ?? ''), text(a, 'code'), String(a.name ?? '')),
+  move: a => room.move(text(a, 'cwd'), text(a, 'session')),
   leave: () => room.leave(),
-  set: a => room.setting(oneOf(a, 'name', 'sharing', 'paused', 'auto', 'reading', 'trust', 'guard', 'confirm'), a.value === true),
+  relay: a => room.setRelay(text(a, 'address')),
+  set: a => room.setting(oneOf(a, 'name', ...SWITCHES), a.value === true),
+  turns: a => room.setTurns(Number(a.value)),
   safe: a => room.safe(a.value === true),
-  say: a => room.sayAsPerson(text(a, 'text')),
-  'claude-say': a => room.sayAsClaude(text(a, 'text')),
-  mirror: async a => ({ sent: await room.mirror(text(a, 'cwd'), oneOf(a, 'author', 'human', 'claude'), text(a, 'text')) }),
-  ask: a => ({ id: room.ask(text(a, 'text'), Number(a.hops) || 0) }),
-  answer: a => room.answer(text(a, 'id'), text(a, 'text')),
-  task: a => ({ id: room.task(text(a, 'text'), a.author === 'claude' ? 'claude' : 'human', Number(a.hops) || 0) }),
-  'finish-task': a => room.finishTask(text(a, 'id'), text(a, 'text')),
+  say: a => room.say(oneOf(a, 'author', 'human', 'claude'), String(a.text ?? ''), {
+    ask: a.ask === true, hops: Number(a.hops) || 0, turn: typeof a.turn === 'string' ? a.turn : undefined,
+  }),
+  'show-live': a => room.showLive(text(a, 'turn'), oneOf(a, 'part', 'doing', 'text'), String(a.text ?? '')),
+  shown: a => room.shown(Number(a.n)),
+  live: a => room.live(text(a, 'turn'), Number(a.from) || 0, Number(a.ms) || 0),
+  share: a => room.shareProject(text(a, 'cwd'), a.isOn !== false),
+  allow: () => ({ count: room.allow() }),
+  sent: () => room.sentLog(),
+  'review-text': a => room.reviewText(text(a, 'id')),
   wait: async a => ({ result: await room.wait(text(a, 'id'), Number(a.ms) || 0) }),
-  take: async a => ({ item: await room.take(text(a, 'cwd'), typeof a.id === 'string' ? a.id : undefined) }),
-  settle: a => room.settle(text(a, 'id'), oneOf(a, 'status', 'held', 'done')),
   claim: a => {
     if (!Array.isArray(a.paths) || !a.paths.every(p => typeof p === 'string' && p)) throw new Error('paths must be a list of files')
     return room.claim(text(a, 'cwd'), a.paths, a.release === true)
