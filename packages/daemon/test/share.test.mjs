@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkS
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
-import { Room, agreed, git, notes, until, clear } from './pair.mjs'
+import { Room, agreed, git, notes, openSessions, until, clear } from './pair.mjs'
 import { folderName, Share } from '../dist/share.js'
 
 // A computer on which git knows nobody's name.
@@ -35,6 +35,7 @@ async function apart(t, prepare = () => {}) {
     guest.stop()
     return clear(root)
   })
+  openSessions(host, guest)
   const { code } = await host.create(a, 'A', 'Yassin')
   await guest.join(b, 'B', code, 'Omar')
   const look = { a: async () => (await host.view(a, 'A')).room, b: async () => (await guest.view(b, 'B')).room }
@@ -100,6 +101,46 @@ test('inside another project it goes to a place of its own', async t => {
   await guest.move(copy, 'B2')
   assert.equal((await guest.view(copy, 'B2')).room.isSameProject, true)
   assert.deepEqual(readdirSync(b).sort(), ['.git', 'other.txt'])
+})
+
+test('a folder without git becomes a project, without what is private', async t => {
+  const { b, root, look, host } = await apart(t)
+  const plain = path.join(root, 'plain')
+  mkdirSync(path.join(plain, 'node_modules'), { recursive: true })
+  for (const [name, text] of [['index.html', 'hi\n'], ['.env', 'KEY=1'], ['.env.example', 'KEY='], ['node_modules/x.js', 'x'], ['server.pem', 'x'], ['credentials.json', '{}']]) put(text, plain, name)
+  await host.move(plain, 'A')
+  // The button pressed twice.
+  const [one, two] = await Promise.all([host.shareProject(plain, true), host.shareProject(plain, true)])
+  assert.deepEqual([one.made + two.made, one.name, two.branch, one.changed], [4, 'plain', 'main', 0])
+  assert.deepEqual((one.made ? one : two).secrets, ['credentials.json'], 'it goes along, and that is said')
+  await until('it is there', async () => (await look.b()).isSameProject && existsSync(path.join(b, 'index.html')))
+  assert.deepEqual(readdirSync(b).sort(), ['.env.example', '.git', '.gitignore', 'credentials.json', 'index.html'])
+  await until('this side knows it', async () => (await host.view(plain, 'A')).room.isSameProject)
+  assert.ok(existsSync(path.join(plain, '.env')) && existsSync(path.join(plain, 'node_modules/x.js')), 'nothing here is touched')
+})
+
+test('a folder that is no project is left as it was', async t => {
+  const { root, home, host } = await apart(t)
+  const tree = dir => readdirSync(dir, { recursive: true }).sort()
+  const refuse = async (dir, why, files = {}) => {
+    mkdirSync(dir, { recursive: true })
+    for (const [name, text] of Object.entries(files)) put(text, dir, name)
+    const before = tree(dir)
+    await assert.rejects(host.shareProject(dir, true), why)
+    assert.deepEqual(tree(dir), before)
+  }
+  await refuse(path.join(home, 'Desktop'), /whole Desktop folder/, { 'a.txt': 'x' })
+  await refuse(path.join(home, 'OneDrive', 'Documents'), /whole Documents folder/, { 'a.txt': 'x' })
+  await refuse(home, /whole home folder/)
+  await refuse(root, /whole home folder/)
+  await refuse(path.join(root, 'secrets'), /nothing here to share/, { '.env': 'x' })
+  await refuse(path.join(root, 'own-ignore'), /nothing here to share/, { '.gitignore': '*.txt\n', 'a.txt': 'x' })
+  await refuse(path.join(root, 'huge'), /too big/, { 'video.bin': Buffer.alloc(101 << 20) })
+  await refuse(path.join(root, 'broken'), /git cannot open it/, { '.git': 'gitdir: nowhere', 'a.txt': 'x' })
+  const outer = path.join(root, 'outer')
+  mkdirSync(path.join(outer, 'inner'), { recursive: true })
+  await git(path.join(outer, 'inner'), 'init', '-q')
+  await refuse(outer, /another git project inside this folder, in inner/, { 'a.txt': 'x' })
 })
 
 test('both sessions see how far a project is, and when it is done', async t => {
@@ -182,7 +223,7 @@ test('a side with limits is asked first, and one that turned it off gets nothing
 
 test('what cannot be shared is refused with a reason', async t => {
   const { a, b, root, home, host, look } = await apart(t)
-  await assert.rejects(host.shareProject(b, true), /not a git project yet/)
+  await assert.rejects(host.shareProject(b, true), /folder is empty/)
   await git(b, 'init', '-q')
   await assert.rejects(host.shareProject(b, true), /Nothing is committed/)
   const homely = new Share(path.join(root, 'data-c'), { file: {} }, a)

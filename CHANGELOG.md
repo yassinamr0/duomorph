@@ -2,6 +2,16 @@
 
 All packages and the plugin share one version. This project follows [semantic versioning](https://semver.org).
 
+## 0.4.0 (early version, not on npm)
+
+- Claude can commit while your friend is offline or has closed Claude Code. The other Claude reviews those commits when they are back, and then they go to the other copy. Pushes still need both Claudes.
+- Pictures you paste go to your friend, and their Claude can look at them. PNG pictures of up to 2 MB are drawn in the chat, and every picture has a button that opens it. Both sides need this version for it.
+- `/room share` works in a folder without git: it becomes a project, without the files that look private.
+- **Copy invite** above the message box copies one message with the install line and the join line.
+- You get a notification when your friend joins, comes back or writes while you are in another window.
+- Typing `@` offers the names of both Claudes.
+- A missing or old Node.js is explained, with what to install.
+
 ## 0.3.1 (early version, not on npm)
 
 - When a room starts, both people see a short list of what they can type and what it does. `/room help` shows every command, now as tables.

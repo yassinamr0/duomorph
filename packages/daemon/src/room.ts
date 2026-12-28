@@ -3,17 +3,18 @@ import { appendFileSync, mkdirSync, rmSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import path from 'node:path'
 import {
-  cleanName, createCode, createIdentity, createMessage, fingerprint, MAX_DIFF_BYTES, MAX_TEXT, readCode, sha256,
+  cleanName, cleanText, createCode, createIdentity, createMessage, fingerprint, MAX_DIFF_BYTES, MAX_TEXT, readCode, sha256,
   type Identity, type Message, type MessageType, type Payloads,
 } from '@yassinamr0/duomorph-protocol'
 import { readGitCommand } from './command.js'
-import { NAME, readJson, RELAY, writeJson } from './config.js'
+import { NAME, readJson, RELAY, VERSION, writeJson } from './config.js'
 import {
-  branchOf, editedSinceStaged, findRepo, gatedAliases, hasRemote, headOf, isIgnored, lastCommit, outgoing, projectIds, repoPath,
+  branchOf, change as changeOf, editedSinceStaged, EMPTY_TREE, findRepo, gatedAliases, hasRemote, headOf, isIgnored, isOnBranch, lastCommit, lines, outgoing, projectIds, repoPath,
   stagedChange, UNBORN, type Change, type Repo,
 } from './git.js'
 import { isRelay, type Link, type LinkEvents, meet } from './link.js'
-import { Share, type Shared } from './share.js'
+import { Pictures } from './pictures.js'
+import { SENSITIVE, Share, size, type Shared } from './share.js'
 
 const CODE_MS = 24 * 3600_000
 const JOIN_MS = 8000
@@ -27,10 +28,15 @@ const BLIP_MS = 30_000
 const CLOSED_MS = 20_000
 const MAX_LIVE_PIECES = 5000
 
+/** Pictures are big, and the relay holds in memory what is on its way. */
+const WINDOW = 4
+
 /** You join a room with someone you trust, so everything starts on. `safe` turns the limits on. */
 const OPEN = { trust: true, guard: false, confirm: false, live: true }
 const SAFE = { trust: false, guard: true, confirm: true, live: false }
 
+/** Commits made in a row while the friend was away. Their Claude looks at them when they are back. */
+type Made = { top: string; base: string; tip: string; commits: string[] }
 type Lease = { path: string; owner: string; expiresAt: number }
 export type RoomFile = {
   v: 2
@@ -47,7 +53,8 @@ export type RoomFile = {
   /** Null in a folder without git. The room works all the same, without claims and reviews. */
   repo: Repo | null
   project: string[]
-  peer: { key: string; name: string; project: string[]; head?: string } | null
+  /** `version` is unknown for one before 0.4. `isAway`: their computer is on, and Claude Code is closed. */
+  peer: { key: string; name: string; project: string[]; head?: string; version?: string; isAway?: boolean } | null
   /** The friend left for good. */
   isClosed: boolean
   /** Whether what is said in the session goes to the friend. */
@@ -68,7 +75,8 @@ export type RoomFile = {
   /** Commits made here under an approval. A push may carry only these. */
   approvedCommits: string[]
   /** Changes of the friend's side that this Claude approved, to know the commits again when they arrive. */
-  reviewed?: { head: string; diffHash: string }[]
+  reviewed?: { head: string; diffHash: string; tip?: string }[]
+  later?: Made[]
   shared?: Shared | null
   isShareOff?: boolean
 }
@@ -83,22 +91,26 @@ type Proposal = Payloads['propose'] & {
 }
 /** What the session still has to show, or do. */
 type News =
-  | { kind: 'note'; text: string; isStart?: boolean }
+  | { kind: 'note'; text: string; isStart?: boolean; isBack?: boolean }
   /** `ask` starts this side's Claude. A Claude's message is shown first and asks in an item of its own, with the words in `about`. */
-  | { kind: 'chat'; author: 'human' | 'claude'; text: string; ask: boolean; hops: number; about?: string }
+  | { kind: 'chat'; author: 'human' | 'claude'; text: string; ask: boolean; hops: number; about?: string; pictures?: string[] }
   | { kind: 'live'; turn: string }
   | { kind: 'review'; id: string; change: 'commit' | 'push'; message: string; files: number }
   /** Both sides changed the same places, and this Claude has to combine them. */
   | { kind: 'merge'; branch: string; files: string[] }
 export type FeedItem = News & { n: number }
 type Live = { pieces: { part: 'doing' | 'text'; text: string }[]; final: string | null }
-type Ticket = { cwd: string; command: string; proposalId?: string; push?: true; begunAt?: number }
+/** `head` is set for a commit nobody has reviewed, because the friend is away. */
+type Ticket = { cwd: string; command: string; proposalId?: string; push?: true; begunAt?: number; head?: string; diffHash?: string }
 export type Decision =
   | { action: 'pass' }
   | { action: 'deny'; reason: string }
-  | { action: 'confirm'; ticket: string; summary: string; needsPerson: boolean }
-type Verdict = { action: 'pass' } | { action: 'deny'; reason: string } | { action: 'ok'; summary: string; ticket: Ticket }
+  /** With `diffText` nobody has looked at the change yet, so the plugin looks for secrets in it. */
+  | { action: 'confirm'; ticket: string; summary: string; needsPerson: boolean; diffText?: string }
+type Verdict = { action: 'pass' } | { action: 'deny'; reason: string } | { action: 'ok'; summary: string; ticket: Ticket; diffText?: string }
 
+const TOO_BIG = `This change is too big to review in one go (limit ${MAX_DIFF_BYTES / 1024} KB). Split it up.`
+const isTooBig = (change: Change) => change.diff.length > MAX_DIFF_BYTES || change.files.length > 500
 const deny = (reason: string) => ({ action: 'deny', reason }) as const
 const key = (p: string) => p.toLowerCase().replace(/\/+$/, '')
 /** True when either path is the other, or a folder that holds it. Case is ignored, as Windows and macOS do. */
@@ -108,7 +120,6 @@ const overlaps = (a: string, b: string) => {
 }
 /** Files that Claude Code, an editor or git may act on by themselves, so writing one is as good as running a command. */
 const RUNS_ITSELF = /(^|\/)(\.claude|\.mcp\.json|\.vscode|\.idea|\.husky|\.githooks|\.devcontainer|\.envrc|claude(\.local)?\.md|agents\.md)(\/|$)/i
-const SENSITIVE = /(^|\/)(\.env[^/]*|\.git|\.ssh|\.aws|\.npmrc|\.netrc|\.pypirc|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential|password|token)[^/]*)(\/|$)/i
 
 const settingsFile = (dir: string) => path.join(dir, 'settings.json')
 /** The relay for rooms created on this computer. A room someone joins names its own. */
@@ -141,15 +152,20 @@ export class Room {
   private seenAt = 0
   private sent: SentLine[] = []
   /** Kept until the friend's computer says it has them. */
-  private outbox = new Map<string, Buffer>()
+  private outbox = new Map<string, { bytes: Buffer; isBig: boolean; isPosted: boolean }>()
   private received = new Set<string>()
   private proposals = new Map<string, Proposal>()
   private reviews = new Map<string, Payloads['propose']>()
   private tickets = new Map<string, Ticket>()
+  /** Reviews asked for commits that were made already. */
+  // shortcut: a review the friend's computer lost, as when it was turned off, is not asked for again until this program restarts. Ask again when they reconnect if that is seen.
+  private asked = new Map<string, Made>()
+  private wasOpen = false
   private replies = new Map<string, (r: { ok: boolean; reason: string }) => void>()
   private watchers = new Set<() => void>()
   private readonly clock: NodeJS.Timeout
   private readonly share: Share
+  private readonly pictures: Pictures
   /** Starts from the clock, so a restarted daemon never repeats a number the plugin has seen. */
   private rev = Date.now()
 
@@ -165,8 +181,10 @@ export class Room {
       rmSync(this.roomFile, { force: true })
     }
     this.share = new Share(dir, this.shareHost(), home)
+    this.pictures = new Pictures(() => path.join(dir, 'rooms', this.open.id.slice(0, 16), 'pictures'))
     this.clock = setInterval(() => {
       this.noticeClosed()
+      this.noticeOpen()
       this.share.retry()
     }, Math.min(5000, closedMs))
     this.clock.unref()
@@ -219,6 +237,10 @@ export class Room {
   private get isOnline() {
     return this.file !== null && !this.file.isClosed && (this.link !== null || (this.lostAt > 0 && !this.isAway))
   }
+  /** Whether the friend's Claude can answer now. */
+  private get isFriendThere() { return this.isOnline && this.file?.peer != null && !this.file.peer.isAway }
+  /** Whether a session shows this room. */
+  private get isOpen() { return Date.now() - this.seenAt < this.closedMs }
   private get isSameProject() {
     const f = this.file
     return f !== null && !f.isClosed && f.repo !== null && f.peer !== null && f.project.some(id => f.peer!.project.includes(id))
@@ -263,6 +285,7 @@ export class Room {
 
   private async enter(role: 'host' | 'guest', code: string, relay: string, cwd: string, session: string, name: string) {
     this.forget()
+    if (session) this.seenAt = Date.now()
     this.file = {
       v: 2, id: readCode(code).room, role, code, relay, codeUntil: Date.now() + CODE_MS, name: cleanName(name || userInfo().username), session, cwd,
       repo: null, project: [], peer: null, isClosed: false, sharing: true, always: false, ...OPEN, turns: 10, claims: [], approvedCommits: [],
@@ -339,7 +362,8 @@ export class Room {
     const f = this.file
     if (!f) return
     const head = f.repo ? await headOf(f.repo.top) : undefined
-    this.post('project', { ids: f.project, ...(head && head !== UNBORN && { head }) })
+    this.wasOpen = this.isOpen
+    this.post('project', { ids: f.project, version: VERSION, ...(head && head !== UNBORN && { head }), ...(!this.wasOpen && { isAway: true }) })
   }
 
   leave(): void {
@@ -357,7 +381,8 @@ export class Room {
     this.feed = []
     this.held = []
     this.sent = []
-    for (const map of [this.lives, this.outbox, this.received, this.proposals, this.reviews, this.tickets]) map.clear()
+    for (const map of [this.lives, this.outbox, this.received, this.proposals, this.reviews, this.tickets, this.asked]) map.clear()
+    this.pictures.reset()
     rmSync(this.roomFile, { force: true })
     this.changed()
   }
@@ -386,17 +411,18 @@ export class Room {
       this.lostAt = 0
       const isNew = !this.file.peer
       if (isNew) this.meetPeer(link)
-      if (isNew) this.note(`${this.friend} is here. What you type now goes to both of you.`, true)
-      else if (this.isAway) this.note(`${this.friend} is back.`)
+      if (isNew) this.note(`${this.friend} is here. What you type now goes to both of you.`, 'isStart')
+      else if (this.isAway) this.note(`${this.friend} is back.`, 'isBack')
       this.isAway = false
       this.save()
-      for (const bytes of this.outbox.values()) link.post(bytes)
+      for (const mail of this.outbox.values()) mail.isPosted = false
+      this.flow()
       this.shareState()
       void this.tellProject().then(() => this.share.resume())
     },
     message: (link, message) => {
       if (link !== this.link || !this.file) return
-      if (message.type === 'chat' || message.type === 'propose' || message.type === 'review') {
+      if (message.type === 'chat' || message.type === 'picture' || message.type === 'propose' || message.type === 'review') {
         this.post('ack', { id: message.id })
         if (this.received.has(message.id)) return
         this.received.add(message.id)
@@ -432,6 +458,10 @@ export class Room {
     for (const [turn, live] of this.lives) if (live.final === null) this.lives.delete(turn)
     this.note(`${this.friend} went offline. Until they are back, it is just you and your Claude.`)
   }
+  /** The friend's side is told when Claude Code is closed here, and when it is open again. */
+  private noticeOpen() {
+    if (this.file && this.wasOpen !== this.isOpen) void this.tellProject()
+  }
   /** The session was closed while its Claude was answering, so nobody else will say how that ended. */
   private noticeClosed() {
     if (!this.showing || !this.file || Date.now() - this.seenAt < this.closedMs) return
@@ -453,12 +483,23 @@ export class Room {
     return id
   }
   /** Sent now, and again after a lost connection until it has arrived. */
-  private deliver<T extends 'chat' | 'propose' | 'review'>(type: T, payload: Payloads[T]): string {
+  private deliver<T extends 'chat' | 'picture' | 'propose' | 'review'>(type: T, payload: Payloads[T]): string {
     const { message, bytes } = createMessage(this.identity, this.open.id, type, payload)
     if (this.outbox.size >= KEEP) throw new Error(`${this.friend} has been away for too long: too many messages are waiting.`)
-    this.outbox.set(message.id, bytes)
-    this.link?.post(bytes)
+    this.outbox.set(message.id, { bytes, isBig: type === 'picture', isPosted: false })
+    this.flow()
     return message.id
+  }
+  /** In the order it was said, so what comes after a picture waits for it. */
+  private flow() {
+    if (!this.link) return
+    let big = [...this.outbox.values()].filter(m => m.isBig && m.isPosted).length
+    for (const mail of this.outbox.values()) {
+      if (mail.isPosted) continue
+      if (mail.isBig && ++big > WINDOW) return
+      mail.isPosted = true
+      this.link.post(mail.bytes)
+    }
   }
 
   private keep(name: 'chat' | 'sent', entry: object) {
@@ -476,17 +517,18 @@ export class Room {
     if (this.feed.length > KEEP) this.feed.shift()
     this.changed()
   }
-  /** `isStart` has the plugin show both people what they can type. */
-  private note(text: string, isStart = false) {
+  /** `isStart` has the plugin show both people what they can type. For both marks it calls a person who is in another window. */
+  private note(text: string, mark?: 'isStart' | 'isBack') {
     this.keep('chat', { who: 'room', text })
-    this.push({ kind: 'note', text, ...(isStart && { isStart }) })
+    this.push({ kind: 'note', text, ...(mark && { [mark]: true }) })
   }
 
   /** Something this side said, for the friend to see. */
-  say(author: 'human' | 'claude', text: string, { ask = false, hops = 0, turn }: { ask?: boolean; hops?: number; turn?: string } = {}): void {
+  say(author: 'human' | 'claude', text: string, { ask = false, hops = 0, turn, pictures = [] }: { ask?: boolean; hops?: number; turn?: string; pictures?: string[] } = {}): void {
     if (!this.open.peer) throw new Error('Your friend has not joined yet, so nobody can read this.')
     if (this.open.isClosed) throw new Error(`${this.friend} left the room, so nobody can read this.`)
-    if (!text.trim() && !turn) throw new Error('Write a message.')
+    const taken = this.pictures.take(this.open.peer.version ? pictures : [])
+    if (!text.trim() && !turn && !taken.length) throw new Error('Write a message.')
     if (author === 'claude' && !this.open.sharing) {
       if (!turn) this.notPaused()
       // Paused while it was working. The friend still has to see that it ended.
@@ -495,8 +537,13 @@ export class Room {
     }
     const cut = text.length > MAX_TEXT ? text.slice(0, MAX_TEXT - 20) + '\n[cut: too long]' : text
     const isEnded = ask && hops > this.open.turns
+    for (const picture of taken) {
+      for (const piece of picture.pieces) this.deliver('picture', piece)
+      this.logSent('a picture', size(picture.size))
+    }
     this.deliver('chat', {
       author, text: cut, ...(ask && !isEnded && { ask }), ...(hops && { hops }), ...(turn && { turn }), ...(isEnded && { ended: true }),
+      ...(taken.length && { pictures: taken.map(p => p.id) }),
     })
     if (turn && this.showing?.turn === turn) {
       if (this.showing.text && this.showing.text !== cut) this.logSent('shown while your Claude worked', this.showing.text)
@@ -540,11 +587,14 @@ export class Room {
     switch (message.type) {
       case 'ack':
         this.outbox.delete(message.payload.id)
-        return
+        return this.flow()
       case 'project':
         peer.project = message.payload.ids
         peer.head = message.payload.head
+        peer.version = message.payload.version
+        peer.isAway = message.payload.isAway === true
         return this.save()
+      case 'picture': return this.pictures.got(message.payload)
       case 'pack.offer': return this.share.offered(message.payload)
       case 'pack.want': return this.share.give(message.payload)
       case 'pack.data': return this.share.got(message.payload)
@@ -562,19 +612,20 @@ export class Room {
         return this.changed()
       }
       case 'chat': {
-        const { author, text, ask = false, hops = 0, turn, ended: isEnded } = message.payload
+        const { author, text, ask = false, hops = 0, turn, ended: isEnded, pictures = [] } = message.payload
         const isStopped = ask && hops > f.turns
         const isAsked = ask && !isStopped
         const mayStart = f.trust && f.sharing
         this.keep('chat', { who: peer.name, author, text })
+        const files = this.pictures.keep(pictures)
         const live = turn === undefined ? undefined : this.lives.get(turn)
         if (live) {
           live.final = text
           this.changed()
-        } else if (text.trim()) this.push({ kind: 'chat', author, text, ask: isAsked && mayStart && author === 'human', hops })
+        } else if (text.trim() || files.length) this.push({ kind: 'chat', author, text, ask: isAsked && mayStart && author === 'human', hops, ...(files.length && { pictures: files }) })
         if (isStopped || isEnded) this.note(ended(f.turns))
         if (!isAsked || (author === 'human' && mayStart)) return
-        return this.want({ kind: 'chat', author, text: '', about: text, ask: true, hops }, `${peer.name}${author === 'claude' ? "'s Claude" : ''} wants your Claude to answer.`)
+        return this.want({ kind: 'chat', author, text: '', about: text, ask: true, hops, ...(files.length && { pictures: files }) }, `${peer.name}${author === 'claude' ? "'s Claude" : ''} wants your Claude to answer.`)
       }
       case 'propose': {
         const p = message.payload
@@ -593,6 +644,7 @@ export class Room {
         p.status = approve ? 'approved' : 'rejected'
         p.reason = reason
         p.expiresAt = Date.now() + this.approvalMs
+        this.reviewedLater(proposalId, approve, reason)
         return this.changed()
       }
       case 'claim.request': {
@@ -674,11 +726,12 @@ export class Room {
     return { diff: Buffer.from(p.diff, 'base64').toString(), message: p.message, change: p.kind, from: this.friend }
   }
   /** Waits for a verdict, for up to `ms`. */
-  async wait(id: string, ms: number): Promise<{ status: Proposal['status']; reason: string } | null> {
+  async wait(id: string, ms: number): Promise<{ status: Proposal['status'] | 'away'; reason: string } | null> {
     const until = Date.now() + Math.min(ms, 25_000)
     for (;;) {
       const p = this.proposals.get(id)
       if (p && p.status !== 'pending') return { status: p.status, reason: p.reason }
+      if (!this.isFriendThere) return { status: 'away', reason: '' }
       const left = until - Date.now()
       if (left <= 0) return null
       await this.until(left)
@@ -779,9 +832,8 @@ export class Room {
     }
     const blocked = this.claimedByPeer(change.files)
     if (blocked) throw new Error(blocked)
-    if (change.diff.length > MAX_DIFF_BYTES || change.files.length > 500) {
-      throw new Error(`This change is too big to review in one go (limit ${MAX_DIFF_BYTES / 1024} KB). Split it up.`)
-    }
+    if (isTooBig(change)) throw new Error(TOO_BIG)
+    if (!this.isFriendThere) return { isAway: true }
     const diffText = change.diff.toString()
     if (isDryRun) return { diffHash: change.diffHash, diffText }
     const live = [...this.proposals.values()].find(p => p.kind === kind && p.head === change.head &&
@@ -805,8 +857,9 @@ export class Room {
     this.deliver('review', { proposalId: id, approve, reason: words, head: p.head, diffHash: p.diffHash })
     this.reviews.delete(id)
     if (approve) {
-      this.open.reviewed = [...this.open.reviewed ?? [], { head: p.head, diffHash: p.diffHash }].slice(-KEEP)
+      this.open.reviewed = [...this.open.reviewed ?? [], { head: p.head, diffHash: p.diffHash, ...(p.tip && { tip: p.tip }) }].slice(-KEEP)
       this.save()
+      if (p.tip && this.open.repo) void this.share.trustRange(this.open.repo.top, p).catch(() => {})
     }
     // It may have been given while another tool waited, before its turn in the session came.
     this.feed = this.feed.filter(i => i.kind !== 'review' || i.id !== id)
@@ -853,6 +906,13 @@ export class Room {
       const edited = await editedSinceStaged(top, change.files)
       if (edited.length) return deny(`Changed since they were staged: ${edited.join(', ')}. Stage them and call propose_commit again.`)
       const p = this.approvalFor('commit', change)
+      if (!p && !this.isFriendThere) {
+        if (isTooBig(change)) return deny(TOO_BIG)
+        return {
+          action: 'ok', summary: `Commit ${list(change.files)}? ${peer} is away, so their Claude looks at it later.`,
+          ticket: { cwd, command, head: change.head, diffHash: change.diffHash }, diffText: change.diff.toString(),
+        }
+      }
       if (!p) return deny(`${peer}'s Claude has not approved exactly this change. Call propose_commit first.`)
       return { action: 'ok', summary: `Commit ${list(change.files)}? ${peer}'s Claude approved this exact change.`, ticket: { cwd, command, proposalId: p.id } }
     }
@@ -867,7 +927,7 @@ export class Room {
     const unknown = commits.filter(c => !this.open.approvedCommits.includes(c))
     const p = unknown.length ? this.approvalFor('push', change) : undefined
     if (unknown.length && !p) {
-      return deny(`${unknown.length} of these commits were not approved by ${peer}'s Claude (${unknown.map(c => c.slice(0, 8)).join(', ')}). Call propose_commit with kind "push" first.`)
+      return deny(`${unknown.length} of these commits were not approved by ${peer}'s Claude (${unknown.map(c => c.slice(0, 8)).join(', ')}). ${this.isFriendThere ? 'Call propose_commit with kind "push" first.' : `${peer} is away, and a push needs that approval, so it has to wait until they are back. Tell the user.`}`)
     }
     return {
       action: 'ok', summary: `Push ${commits.length} approved commit${commits.length === 1 ? '' : 's'} to ${asked.remote}/${branch}?`,
@@ -885,7 +945,7 @@ export class Room {
     if (verdict.action !== 'ok') return verdict
     const ticket = randomUUID()
     this.tickets.set(ticket, verdict.ticket)
-    return { action: 'confirm', ticket, summary: verdict.summary, needsPerson: this.open.confirm !== false }
+    return { action: 'confirm', ticket, summary: verdict.summary, needsPerson: this.open.confirm !== false, ...(verdict.diffText !== undefined && { diffText: verdict.diffText }) }
   }
 
   /** Checks everything again after the person said yes, since files may have changed while they read. */
@@ -893,10 +953,11 @@ export class Room {
     const ticket = this.tickets.get(id)
     if (!ticket) return { ok: false, reason: 'This approval was already used. Start again.' }
     const verdict = await this.judge(ticket.cwd, ticket.command)
-    if (verdict.action !== 'ok' || verdict.ticket.proposalId !== ticket.proposalId) {
+    if (verdict.action !== 'ok' || verdict.ticket.proposalId !== ticket.proposalId || verdict.ticket.diffHash !== ticket.diffHash) {
       this.tickets.delete(id)
       return { ok: false, reason: verdict.action === 'deny' ? verdict.reason : 'The change is different now. Start again.' }
     }
+    ticket.head = verdict.ticket.head
     if (!ticket.push) {
       ticket.begunAt = Date.now()
       return { ok: true, reason: '' }
@@ -920,7 +981,8 @@ export class Room {
       if (p && repo && !(await outgoing(repo.top, ticketRemote(ticket.command))).commits.length) p.status = 'used'
       return this.shareState()
     }
-    const made = repo && p ? await lastCommit(repo.top).catch(() => null) : null
+    const made = repo && (p || ticket.head) ? await lastCommit(repo.top).catch(() => null) : null
+    if (made && ticket.head && made.parent === ticket.head) this.lookLater(repo!.top, made)
     // A commit hook may have changed the files, so the commit itself is compared with what was approved.
     if (made && p && made.parent === p.head && made.diffHash === p.diffHash) {
       p.status = 'used'
@@ -928,6 +990,78 @@ export class Room {
       this.save()
       return this.share.committed(repo!.top)
     }
+    this.save()
+  }
+
+  // ---- commits made while the friend was away
+
+  private lookLater(top: string, made: { parent: string; diffHash: string; oid: string }) {
+    const f = this.open
+    const later = f.later ??= []
+    // It may have been waiting for this very review when the friend went away. That one still comes.
+    const waiting = [...this.proposals].find(([, p]) => p.kind === 'commit' && p.status === 'pending' && p.head === made.parent && p.diffHash === made.diffHash)
+    const last = later.at(-1)
+    if (!waiting && last?.top === top && last.tip === made.parent && ![...this.asked.values()].includes(last)) {
+      last.tip = made.oid
+      last.commits.push(made.oid)
+      return
+    }
+    const one = { top, base: made.parent, tip: made.oid, commits: [made.oid] }
+    later.push(one)
+    if (waiting) this.asked.set(waiting[0], one)
+  }
+  private get nextLater() {
+    const f = this.file
+    if (!f?.later?.length || !f.sharing || !this.isFriendThere || !this.isSameProject) return undefined
+    const asked = [...this.asked.values()]
+    return f.later.find(m => !asked.includes(m))
+  }
+  /** The plugin looks for secrets in the change first, as before any review, and then sends it or not. */
+  async later(step: 'look' | 'send' | 'drop', seen = ''): Promise<{ diffText: string | null; diffHash?: string }> {
+    const made = this.nextLater
+    if (!made) return { diffText: null }
+    const f = this.open
+    const drop = (why?: string) => {
+      f.later = f.later!.filter(m => m !== made)
+      if (why) this.note(`${made.commits.length === 1 ? 'A commit' : `${made.commits.length} commits`} made while ${this.friend} was away ${why} Pushing needs that review.`)
+      this.save()
+      return { diffText: null }
+    }
+    if (step === 'drop') return drop('stay without a review.')
+    const range = [made.base === UNBORN ? EMPTY_TREE : made.base, made.tip]
+    // They may be gone, as after a reset.
+    const change = await isOnBranch(made.top, made.tip) ? await changeOf(made.top, made.base, range) : null
+    const subjects = await lines(made.top, 'log', '--reverse', '--format=- %s', made.tip, ...(made.base === UNBORN ? [] : [`^${made.base}`])).catch(() => [])
+    if (this.nextLater !== made) return { diffText: null }
+    if (!change?.files.length) return drop()
+    if (isTooBig(change)) return drop('are too big to review in one go.')
+    const diffText = change.diff.toString()
+    if (step === 'look') return { diffText, diffHash: change.diffHash }
+    if (change.diffHash !== seen) return { diffText: null }
+    const payload: Payloads['propose'] = {
+      kind: 'commit', head: made.base, tip: made.tip, diffHash: change.diffHash, diff: change.diff.toString('base64'),
+      message: `Committed already, while you were away:\n${subjects.join('\n')}`.slice(0, 4000), files: change.files, ttlMs: this.approvalMs,
+    }
+    const id = this.deliver('propose', payload)
+    this.proposals.set(id, { ...payload, id, status: 'pending', reason: '', expiresAt: 0, at: 0 })
+    this.asked.set(id, made)
+    this.logSent('commits for review', `${payload.message}\n\n${diffText}`)
+    this.changed()
+    return { diffText: null }
+  }
+  private reviewedLater(id: string, approve: boolean, reason: string) {
+    const f = this.file!
+    const made = this.asked.get(id)
+    if (!made) return
+    this.asked.delete(id)
+    this.proposals.get(id)!.status = 'used'
+    f.later = f.later?.filter(m => m !== made)
+    const what = made.commits.length === 1 ? 'the commit' : `the ${made.commits.length} commits`
+    if (approve) {
+      f.approvedCommits = [...f.approvedCommits, ...made.commits].slice(-KEEP)
+      this.note(`${this.friend}'s Claude agrees with ${what} made while they were away.`)
+      void this.share.committed(made.top)
+    } else this.note(`${this.friend}'s Claude looked at ${what} made while they were away, and wants a change: ${cleanText(reason)}`)
     this.save()
   }
 
@@ -944,6 +1078,9 @@ export class Room {
     const blocked = here ? this.claimedByPeer([here]) : null
     return { ok: !blocked, reason: blocked ?? '' }
   }
+
+  /** Where a picture that came with a message is. */
+  picture(name: string) { return { file: this.pictures.find(name) } }
 
   /** May a turn that the friend's side started read this? Only ordinary files of the project. */
   async canRead(cwd: string, file: string): Promise<boolean> {
@@ -964,6 +1101,7 @@ export class Room {
     const isHere = this.file?.session === session && session !== ''
     if (isHere) {
       this.seenAt = Date.now()
+      this.noticeOpen()
       if (this.file!.cwd !== cwd) {
         await this.look(cwd)
         this.save()
@@ -978,19 +1116,21 @@ export class Room {
       rev: this.rev,
       room: {
         isHere, name: f.name, slug: slugOf(f.name), isClosed: f.isClosed, code: f.role === 'host' && !f.peer ? f.code : null,
-        peer: f.peer && { name: f.peer.name, slug: slugOf(f.peer.name), isOnline: this.isOnline, fingerprint: fingerprint(f.peer.key) },
+        peer: f.peer && { name: f.peer.name, slug: slugOf(f.peer.name), isOnline: this.isOnline, isAway: f.peer.isAway === true, hasPictures: f.peer.version !== undefined, fingerprint: fingerprint(f.peer.key) },
         fingerprint: fingerprint(this.me), trouble: this.link ? null : this.trouble?.kind ?? null,
         repo: f.repo?.top ?? null, isSameProject: this.isSameProject, shared: this.share.view(),
         sharing: f.sharing, always: f.always, live: f.live, trust: f.trust, guard: f.guard, confirm: f.confirm, turns: f.turns,
         claims: this.claims.map(c => ({ path: c.path, isMine: c.owner === this.me, minutesLeft: Math.ceil((c.expiresAt - now) / 60_000) })),
         pushing: this.lock && this.lock.expiresAt > now ? this.label(this.lock.owner) : null,
-        held: this.held.length,
+        held: this.held.length, toReview: this.nextLater !== undefined,
         feed: isHere ? this.feed.map(i => i.kind === 'live' ? { ...i, isOver: (this.lives.get(i.turn)?.final ?? null) !== null || !this.lives.has(i.turn) } : i) : [],
         /** The end of what the friend's Claude is saying or doing, for the line above the prompt. */
         doing: isHere && active ? active.pieces.slice(-12).map(p => p.text).join('').trim().slice(-160) : '',
       },
     }
   }
+  addPicture(id: string, data: string) { this.pictures.add(id, Buffer.from(data, 'base64')) }
+  openPicture(name: string) { this.pictures.show(name) }
   sentLog() {
     return { sent: this.sent, folder: path.join(this.dir, 'rooms', this.open.id.slice(0, 16)) }
   }

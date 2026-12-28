@@ -1,6 +1,6 @@
-export type RoomPerson = { name: string; slug: string; isOnline: boolean; fingerprint: string }
-export type RoomNote = { n: number; kind: 'note'; text: string; isStart?: boolean }
-export type RoomChat = { n: number; kind: 'chat'; author: 'human' | 'claude'; text: string; ask: boolean; hops: number; about?: string }
+export type RoomPerson = { name: string; slug: string; isOnline: boolean; isAway: boolean; hasPictures: boolean; fingerprint: string }
+export type RoomNote = { n: number; kind: 'note'; text: string; isStart?: boolean; isBack?: boolean }
+export type RoomChat = { n: number; kind: 'chat'; author: 'human' | 'claude'; text: string; ask: boolean; hops: number; about?: string; pictures?: string[] }
 export type RoomLive = { n: number; kind: 'live'; turn: string; isOver: boolean }
 export type RoomReview = { n: number; kind: 'review'; id: string; change: 'commit' | 'push'; message: string; files: number }
 export type RoomMerge = { n: number; kind: 'merge'; branch: string; files: string[] }
@@ -34,6 +34,7 @@ export type RoomView = {
   claims: { path: string; isMine: boolean; minutesLeft: number }[]
   pushing: string | null
   held: number
+  toReview: boolean
   feed: RoomItem[]
   doing: string
 }

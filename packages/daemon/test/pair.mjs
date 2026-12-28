@@ -45,8 +45,16 @@ for (const name of ['yassin', 'omar']) {
   await git(cwd, 'push', '-q', 'origin', 'main')
 }
 
+/** Keeps the sessions of these rooms open, as the mod does by asking for news. The answer closes the one it is given. */
+export function openSessions(...rooms) {
+  const open = new Set(rooms)
+  const timer = setInterval(() => open.forEach(room => { room.seenAt = Date.now() }), 50)
+  timer.unref()
+  return room => open.delete(room)
+}
+
 /** Yassin hosts and Omar joins, each in their own clone of one bare repository. */
-export async function pair(t, { approvalMs, blipMs, closedMs, isOpen = false } = {}) {
+export async function pair(t, { approvalMs, blipMs, closedMs, isOpen = false, isWatched = true } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'room-'))
   await cp(template, root, { recursive: true })
   const [a, b] = await Promise.all(['yassin', 'omar'].map(async name => {
@@ -61,6 +69,7 @@ export async function pair(t, { approvalMs, blipMs, closedMs, isOpen = false } =
   mkdirSync(home)
   const host = new Room(dirs.a, approvalMs, blipMs, closedMs, home)
   const guest = new Room(dirs.b, approvalMs, blipMs, closedMs, home)
+  const close = openSessions(...isWatched ? [host, guest] : [])
   const { code } = await host.create(a, 'A', 'Yassin')
   assert.deepEqual(await guest.join(b, 'B', `/room join ${code}`, 'Omar'), { peer: 'Yassin' })
   if (!isOpen) for (const side of [host, guest]) side.safe(true)
@@ -72,7 +81,7 @@ export async function pair(t, { approvalMs, blipMs, closedMs, isOpen = false } =
     for (const room of rooms) room.stop()
     return clear(root)
   })
-  return { root, a, b, host, guest, rooms, dirs, code, look }
+  return { root, a, b, host, guest, rooms, dirs, code, look, close }
 }
 
 export const stage = async (cwd, file, text) => {

@@ -28,10 +28,11 @@ Turn it on **before** something goes wrong. It cannot undo what was already done
 
 ## What it does not protect against
 
-- **A friend you should not trust.** They see all you share. Their Claude approves changes, so a dishonest one could approve anything. With `/room confirm on`, you are the last check.
+- **A friend you should not trust.** They see all you share. Their Claude approves changes, so a dishonest one could approve anything. With `/room confirm on`, you are the last check. While your friend is away, commits are made without a review, and it comes later.
 - **Code written for the other side.** In an open room, whoever controls your friend's side can change your project's code without you seeing it first, and that code runs when you run the project or its tests. Look at the changes before you do.
 - **A shared project brings its settings along.** `/room share` copies all that is committed, and in a new copy that can include `.claude/` settings, `CLAUDE.md` and `.mcp.json`, which Claude Code uses once you open the folder. Git hooks never come along, and the room runs none by itself. With `limits` on, a new copy waits for `/room allow` and gets a folder of its own.
 - **Old secrets in a shared project.** Your friend gets the whole history of the branch, so also a key that was committed once and deleted later. `/room share` names committed files that look private, but only by their file names.
+- **What a picture shows.** Pictures you paste go to your friend as they are. Keys are masked in words only.
 - **Answers that say too much.** Your Claude's replies go to your friend. They can quote any file it was able to read.
 - **Friend's words in your conversation.** All four write in one conversation, so your Claude has read your friend's messages when it works for you, in turns where it has all its tools. It is told who wrote what, and that is the only protection there. Keep Claude Code's own permission prompts on if that worries you.
 - **Text only Claude reads.** When your friend's side calls your Claude, the plugin adds notes for it, such as who is in the room, or the change to review. They are kept out of the chat. Your friend's own words are always shown to you.

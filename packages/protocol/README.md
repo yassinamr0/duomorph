@@ -31,7 +31,7 @@ console.log(name, message.type, message.payload.text) // Omar chat hi
 
 - **Codes** are 128 random bits in letters that are easy to read out, with two letters that catch typing mistakes. `room` is safe to show to a relay. `token` never leaves the two computers: each proves to the other that it has it. Accept a token once, then remember the other's key and pass it as `pinnedKey`.
 - **Encryption** is X25519, HKDF and AES-256-GCM, with a new key for each connection and direction. A frame that is changed, repeated or out of order throws.
-- **Message types** cover chat, live activity, file claims, a push lock, proposals with reviews, and commits as git bundles in pieces. All are typed in `Payloads`.
+- **Message types** cover chat, pictures, live activity, file claims, a push lock, proposals with reviews, and commits as git bundles in pieces. All are typed in `Payloads`.
 - `readMessage` returns `null` for a message of an unknown type, so newer versions can add some.
 
 Messages from the other side are untrusted input. Never give them to a model as if the user had written them.

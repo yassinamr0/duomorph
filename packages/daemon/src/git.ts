@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { sha256 } from '@yassinamr0/duomorph-protocol'
 
-const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 export const UNBORN = 'unborn'
 
 /** Raw bytes out, no shell in, and no GIT_* variable that could point it at another repository. */
@@ -62,6 +62,7 @@ export const headOf = (top: string) => line(top, 'rev-parse', '--verify', 'HEAD'
 export const commitAt = (top: string, ref: string) => line(top, 'rev-parse', '--verify', '-q', `${ref}^{commit}`).catch(() => null)
 export const exists = (top: string, commit: string) => git(top, 'cat-file', '-e', `${commit}^{commit}`).then(() => true, () => false)
 export const isAncestor = (top: string, old: string, young: string) => git(top, 'merge-base', '--is-ancestor', old, young).then(() => true, () => false)
+export const isOnBranch = async (top: string, commit: string) => (await line(top, 'for-each-ref', '--count=1', `--contains=${commit}`, 'refs/heads').catch(() => '')) !== ''
 export const parentsOf = async (top: string, commit: string) => (await line(top, 'rev-list', '--parents', '-n', '1', commit)).split(' ').slice(1)
 /** What git makes of two commits without touching a file, and where they clash. A git before 2.38 cannot say, which counts as a clash. */
 export async function mergeOf(top: string, a: string, b: string): Promise<{ isClean: boolean; tree: string; files: string[] }> {

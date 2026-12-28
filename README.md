@@ -8,7 +8,7 @@ One of you gets a code, the other types it, and that is the whole setup. There i
 
 > **Only open a room with someone you trust completely.** Everything is on by default: your friend and their Claude can have your Claude do anything it can do on your computer, and they see what you type and what it does. `/room safe on` limits that.
 
-> **Status: 0.3, an early version.** Two people, one room. It is tested with two real Claudes on one computer, and not yet between two homes or on a Mac. Please report what goes wrong.
+> **Status: 0.4, an early version.** Two people, one room. It is tested with two real Claudes on one computer, and not yet between two homes or on a Mac. Please report what goes wrong.
 
 ## Quick start
 
@@ -28,7 +28,7 @@ In the desktop app, press **+**, then **Plugins**, then **Add marketplace**, and
 /room create Yassin
 ```
 
-It prints one line, `/room join duo-...`. Send it to your friend privately, and to nobody else: whoever uses it first is in the room. It works once, for 24 hours.
+It prints one line, `/room join duo-...`. Send it to your friend privately, and to nobody else: whoever uses it first is in the room. **Copy invite** above the message box copies it together with how to install the plugin. It works once, for 24 hours.
 
 **3. The other pastes that line,** with their own name after it:
 
@@ -46,6 +46,8 @@ You are in a room together, and both of you see a short list of what you can typ
 | `@claude can you fix it?` | Your own Claude does it, and your friend watches |
 | `@omar-claude can you fix it?` | Omar's Claude does it on Omar's computer, and you watch |
 | `@claudes split this up` | Yours answers first, then your friend's |
+
+Pictures you paste go to your friend too, and their Claude can look at them. Other attached files stay with you. Typing `@` offers the Claudes' names, and you get a notification when your friend joins or writes while you are in another window.
 
 A bar above the message box shows whether your friend is here. Its buttons put a Claude's name in your message, share the project, and pause the room.
 
@@ -81,7 +83,7 @@ Each person can change **their own** side:
 
 ## Working on the same project
 
-You do not need a project for a room. To work on one together, open it and type `/room share`. Your friend gets a full copy with its history, through the room: no GitHub, no account, nothing to clone.
+You do not need a project for a room. To work on one together, open its folder and type `/room share`. If the folder is not a git project yet, it becomes one, with everything in it as the first commit except files that look private, such as `.env`. Your friend gets a full copy with its history, through the room: no GitHub, no account, nothing to clone.
 
 - **Where it goes.** Into the folder your friend's session is in, when that is empty. Otherwise into a new folder, and the room says which. If the session is inside another project, your friend opens the new folder and types `/room here` once.
 - **It stays the same on both sides.** Each commit both Claudes agree on goes to the other copy by itself. A commit you make by hand goes along with the next one, or when you type `/room share` again.
@@ -94,19 +96,20 @@ You do not need a project for a room. To work on one together, open it and type 
 Whenever both of you have the same git project open, shared this way or cloned from somewhere else, two more things are added:
 
 - **Claims.** A Claude can claim files for 30 minutes, and the other cannot edit them meanwhile.
-- **Reviews.** Claude can commit and push only what the other Claude has approved:
+- **Reviews.** While you are both here, Claude can commit and push only what the other Claude has approved:
   1. Claude stages its files and calls `propose_commit`. The other Claude gets the diff.
   2. The other Claude approves or rejects it. An approval lasts 10 minutes and covers one change on top of one commit. If either is different, it no longer counts.
   3. Claude runs `git commit -m "..."`.
   4. A push goes through only when every commit in it was approved this way. One side pushes at a time.
+- **When your friend is away,** or has closed Claude Code, Claude can commit without a review. The other Claude reviews those commits when they are back, and then they go to the other copy. A push still waits for that.
 
 Only simple forms are accepted: `git commit -m "..."` and `git push <remote> <current-branch>`. Force pushes, `--amend`, `-a` and commands chained onto a commit are refused, because they can change what was approved.
 
 ## What leaves your computer
 
-- **To your friend:** what you type in the room, your Claude's replies, what it does while it works (such as "Editing form.js"), and the changes it proposes. `/room sent` shows every word. With `/room share` also the commits of that project, whole, with everything that was ever committed on that branch. `/room sent` lists those.
+- **To your friend:** what you type in the room and the pictures you paste there, your Claude's replies, what it does while it works (such as "Editing form.js"), and the changes it proposes. `/room sent` shows every word. With `/room share` also the commits of that project, whole, with everything that was ever committed on that branch. `/room sent` lists those.
 - **Through the relay:** the same, encrypted. Two home computers cannot reach each other directly, so both connect to a small [relay](relay) that passes the messages on. It cannot read them, stores nothing and keeps no logs. It does see your addresses and when you talk. You can run your own.
-- **Not copied by itself:** other files and the output of commands. Keys that Claude Code recognises are masked. But a reply can quote anything, and in an open room your friend can ask your Claude for any file it can read.
+- **Not copied by itself:** other files and the output of commands. Keys that Claude Code recognises are masked in words, but not in pictures. But a reply can quote anything, and in an open room your friend can ask your Claude for any file it can read.
 - **To Anthropic:** as always with Claude Code, each Claude sends what it reads to Anthropic. That includes what your friend's side sends you.
 
 See [SECURITY.md](SECURITY.md) for how it works and what it does not protect against.

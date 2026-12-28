@@ -142,7 +142,7 @@ test('nothing said while the friend is away gets lost, or comes twice', async t 
 })
 
 test('a session that is closed while its Claude works does not leave the friend waiting', async t => {
-  const { guest, look } = await pair(t, { closedMs: 400, isOpen: true })
+  const { guest, look } = await pair(t, { closedMs: 400, isOpen: true, isWatched: false })
   await look.b()
   guest.showLive('t1', 'doing', 'Working')
   await until('it ends', async () => { const [item] = await feed(look.a); return item && item.kind === 'live' })

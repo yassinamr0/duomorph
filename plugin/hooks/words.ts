@@ -49,7 +49,7 @@ ${table('Talking', [
 ])}
 
 ${table('Sharing a project', [
-  ['/room share', 'Gives your friend a copy of this project, and keeps both copies the same'],
+  ['/room share', 'Gives your friend a copy of this folder, and keeps both copies the same'],
   ['/room share off', 'Stops that. Both of you keep your copy'],
 ])}
 
@@ -77,11 +77,16 @@ export const named = (text: string, slug: string) => text.replace(new RegExp(wor
 
 /** What is sent to the thread for an item. Items without words are drawn as nothing. */
 export function rowText(item: RoomItem, now: RoomView, notes: string[] = []): string {
-  const said = item.kind === 'note' ? `[room] ${item.text}${item.isStart && now.peer ? `\n\n${guide(now.peer.slug)}` : ''}` : item.kind === 'chat' && item.author === 'human' && item.text ? `${now.peer?.name ?? 'Friend'}: ${item.text}` : ''
+  const pictures = item.kind === 'chat' && item.pictures?.length ? [`${PICTURES}${item.pictures.join(' ')}`] : []
+  const said = item.kind === 'note' ? `[room] ${item.text}${item.isStart && now.peer ? `\n\n${guide(now.peer.slug)}` : ''}` : item.kind === 'chat' && item.author === 'human' && (item.text || (pictures.length && !item.about)) ? `${now.peer?.name ?? 'Friend'}: ${item.text}` : ''
   // Nobody can end their own words early, and so hide the rest of them from the person.
   const plain = said.replace(/room-notes/gi, 'room notes').replace(/\(room message/gi, '(room-message')
-  return `${plain} (room message ${item.n})`.trim() + (notes.length ? `${NOTES}${notes.join('\n\n')}\n</room-notes>` : '')
+  const all = [...pictures, ...notes]
+  return `${plain} (room message ${item.n})`.trim() + (all.length ? `${NOTES}${all.join('\n\n')}\n</room-notes>` : '')
 }
+const PICTURES = 'File names of the pictures that came with this message. Look at them with view_picture when they matter: '
+/** The names of the pictures in a message, as `rowText` wrote them down. */
+export const picturesIn = (text: string) => text.split(NOTES)[1]?.startsWith(PICTURES) ? text.split(NOTES)[1]!.slice(PICTURES.length).split('\n')[0]!.split(' ') : []
 export const drawn = (text: string) => text.split(NOTES)[0]!.replace(NUMBER, '').trim()
 /** The words of a note, and the list of commands under them if it has one. */
 export function noteParts(said: string): { words: string; commands: string } {
@@ -120,6 +125,7 @@ export function doing(e: { tool: string } & Record<string, any>): string | null 
     case 'ToolSearch':
     case 'mcp__duomorph__room_send':
     case 'mcp__duomorph__claim_files': return null
+    case 'mcp__duomorph__view_picture': return 'Looking at a picture'
     default: return `Using ${e.tool.replace(/^mcp__/, '').replaceAll('__', ' ')}`
   }
 }
@@ -140,7 +146,7 @@ ${friend} sees ${now.live ? 'your reply and what you do while you work' : 'your 
 Reply as in a normal chat: to the newest message, briefly, without a name in front. If work was asked for, do it. You and ${friend}'s Claude can plan together and split work. When your reply contains @${now.peer?.slug}-claude, that Claude answers it, which uses ${friend}'s plan: write it to hand over work or to ask for something you need, and not to thank, agree or say goodbye.`]
   const { shared } = now
   if (now.isSameProject || !shared?.folder) out.push(now.isSameProject
-    ? `Both sides have the same git project open, each in a copy of its own. Before you edit files the other Claude may also edit, claim them with claim_files. Each commit and push needs its approval, with propose_commit.`
+    ? `Both sides have the same git project open, each in a copy of its own. Before you edit files the other Claude may also edit, claim them with claim_files. Each commit and push needs its approval, with propose_commit.${now.peer?.isOnline && !now.peer.isAway ? '' : ` ${friend} is away right now, so you can commit without it, and it reviews those commits later. A push has to wait.`}`
     : `The two sides do not have the same git project open. Neither Claude sees the other's files, so quote what matters.`)
   if (shared?.folder) {
     out.push(`Both sides share the project ${shared.name}, branch ${shared.branch}. Here it is ${now.isSameProject ? 'the project you are in, so git needs no path and no cd' : `in ${shared.folder}. Before you work on it, change to that folder with cd as a command of its own`}. A commit that was approved goes to the other copy by itself, so neither side has to push, pull or copy files for that. Only commits go over.${shared.waiting ? ` Right now: ${shared.waiting}` : ''}`)

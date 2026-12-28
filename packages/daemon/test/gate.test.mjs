@@ -112,7 +112,7 @@ test('a commit hook that changes the work makes the commit unapproved', async t 
   await refused(host, a, 'git push origin main', /not approved/)
 })
 
-test('the gate stays shut while the friend is offline and after a restart, then reconnects', async t => {
+test('after a restart an approval is gone, and it reconnects', async t => {
   const { b, host, guest, rooms, dirs, look } = await pair(t, { blipMs: 200 })
   await stage(b, 'app.js', 'two\n')
   await review(guest, b, host)
@@ -120,7 +120,7 @@ test('the gate stays shut while the friend is offline and after a restart, then 
   await until('offline', async () => !(await look.a()).peer.isOnline)
   const again = new Room(dirs.b)
   rooms.push(again)
-  await refused(again, b, COMMIT, /has not approved/)
+  assert.match((await again.gate(b, COMMIT)).summary, /is away/, 'the approval is gone, and nobody is there to ask')
   again.start()
   await until('back online', async () => (await look.a()).peer.isOnline)
 })

@@ -32,8 +32,12 @@ const routes = (room: Room, stop: () => void): Record<string, (a: Args) => unkno
   safe: a => room.safe(a.value === true),
   say: a => room.say(oneOf(a, 'author', 'human', 'claude'), String(a.text ?? ''), {
     ask: a.ask === true, hops: Number(a.hops) || 0, turn: typeof a.turn === 'string' ? a.turn : undefined,
+    pictures: Array.isArray(a.pictures) ? a.pictures.map(String) : [],
   }),
   'show-live': a => room.showLive(text(a, 'turn'), oneOf(a, 'part', 'doing', 'text'), String(a.text ?? '')),
+  'add-picture': a => room.addPicture(text(a, 'id'), text(a, 'data')),
+  'open-picture': a => room.openPicture(text(a, 'name')),
+  picture: a => room.picture(text(a, 'name')),
   shown: a => room.shown(Number(a.n)),
   live: a => room.live(text(a, 'turn'), Number(a.from) || 0, Number(a.ms) || 0),
   share: a => room.shareProject(text(a, 'cwd'), a.isOn !== false),
@@ -41,6 +45,7 @@ const routes = (room: Room, stop: () => void): Record<string, (a: Args) => unkno
   sent: () => room.sentLog(),
   'review-text': a => room.reviewText(text(a, 'id')),
   wait: async a => ({ result: await room.wait(text(a, 'id'), Number(a.ms) || 0) }),
+  later: a => room.later(oneOf(a, 'step', 'look', 'send', 'drop'), String(a.diffHash ?? '')),
   claim: a => {
     if (!Array.isArray(a.paths) || !a.paths.every(p => typeof p === 'string' && p)) throw new Error('paths must be a list of files')
     return room.claim(text(a, 'cwd'), a.paths, a.release === true)

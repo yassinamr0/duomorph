@@ -1,15 +1,15 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import { DAEMON_VERSION } from '../hooks/pin'
-import { drawn, mentions, named, rest, rowText } from '../hooks/words'
+import { drawn, mentions, named, picturesIn, rest, rowText } from '../hooks/words'
 import type { RoomItem, RoomView } from '../types'
 import { DAEMON } from './daemon-bytes'
 
 const REPO = '/work/repo'
 const QUIET = '(no Claude was called)'
 const VIEW: RoomView = {
-  isHere: true, name: 'Yassin', slug: 'yassin', isClosed: false, code: null, peer: { name: 'Omar', slug: 'omar', isOnline: true, fingerprint: 'aa' }, fingerprint: 'bb', trouble: null,
-  repo: REPO, isSameProject: true, shared: null, sharing: true, always: false, live: true, trust: true, guard: false, confirm: false, turns: 10, claims: [], pushing: null, held: 0, feed: [], doing: '',
+  isHere: true, name: 'Yassin', slug: 'yassin', isClosed: false, code: null, peer: { name: 'Omar', slug: 'omar', isOnline: true, isAway: false, hasPictures: true, fingerprint: 'aa' }, fingerprint: 'bb', trouble: null,
+  repo: REPO, isSameProject: true, shared: null, sharing: true, always: false, live: true, trust: true, guard: false, confirm: false, turns: 10, claims: [], pushing: null, held: 0, toReview: false, feed: [], doing: '',
 }
 const said = (n: number, text: string, more: Partial<Extract<RoomItem, { kind: 'chat' }>> = {}): RoomItem => ({ n, kind: 'chat', author: 'human', text, ask: false, hops: 0, ...more })
 
@@ -23,6 +23,10 @@ type World = {
   slow?: string
   broken?: string
   daemon?: string
+  surfaces?: string[]
+  focus?: string
+  hasNoNode?: boolean
+  file?: string
 }
 
 /** Stands in for Claude Code and the daemon. Returns every call the mod made to the daemon, and how often a model was asked. */
@@ -34,6 +38,8 @@ function world(on: On, w: World = {}) {
   const contexts: (readonly string[])[] = []
   const toasts: string[] = []
   const logs: string[] = []
+  const notified: any[] = []
+  const copied: string[] = []
   /** The prompt box. Null when no box can be filled. */
   const box = { text: '' as string | null }
   const s = { asked: 0, rev: 0, turns: 0, isStopped: false }
@@ -52,6 +58,10 @@ function world(on: On, w: World = {}) {
   on('session.id', () => ({ value: 's1' }) as any)
   on('session.info', () => ({ value: { state: { status: 'idle' } } }) as any)
   on('session.redact', (_, e) => ({ value: (e as any).text.replace(/sk-\w+/g, '[REDACTED]') }) as any)
+  on('session.surfaces', () => ({ value: w.surfaces ?? ['desktop'] }) as any)
+  on('state.get', { plugin: 'engine', key: 'focus' } as any, () => ({ value: { value: w.focus, version: 1 } }) as any)
+  on('ui.notify', (_, e) => { notified.push(e); return { value: { isSent: true, channel: 'client' } } as any })
+  on('ui.copy', (_, e) => { copied.push((e as any).text); return { value: { isCopied: true } } as any })
   on('ui.status', () => ({ value: undefined }) as any)
   on('ui.toast', (_, e) => { toasts.push(String((e as any).text)); return { value: undefined } as any })
   on('ui.log', (_, e) => { if ((e as any).to !== 'debug') logs.push(String((e as any).text)); return { value: undefined } as any })
@@ -61,11 +71,14 @@ function world(on: On, w: World = {}) {
     box.text = e.mode === 'replace' ? e.text : e.text + box.text
     return { isFilled: true } as any
   })
-  on('fs.read', () => ({ value: { base64: w.daemon ?? DAEMON } }) as any)
+  on('fs.read', (_, e) => ({ value: { base64: String((e as any).path).endsWith('daemon.mjs') ? w.daemon ?? DAEMON : w.file ?? '' } }) as any)
   on('fs.exists', () => ({ value: w.view !== null }) as any)
-  on('process.run', () => (w.isDaemonDown
+  on('process.run', () => {
+    if (w.hasNoNode) throw new Error('spawn node ENOENT')
+    return (w.isDaemonDown
     ? { value: { exitCode: 1, stdout: '', stderr: 'no daemon' } }
-    : { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ roomFile: '/data/room.json', version: DAEMON_VERSION, info: w.view === null ? null : { port: 5, token: 't' } }) } }) as any)
+    : { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ roomFile: '/data/room.json', version: DAEMON_VERSION, info: w.view === null ? null : { port: 5, token: 't' } }) } }) as any
+  })
   on('http.fetch', async (_, e) => {
     const name = new URL(e.url).pathname.slice(1)
     const args = JSON.parse(String((e as any).body ?? (e as any).init?.body ?? '{}'))
@@ -98,7 +111,7 @@ function world(on: On, w: World = {}) {
     for (const text of w.model ?? ['ok']) yield { kind: 'text', index: 0, text }
     return { turnId: e.turnId, index: e.index, answer: (w.model ?? ['ok']).join(''), toolUses: [], stopReason: 'end_turn', usage: null }
   } as any)
-  return { calls, ran, sent, contexts, toasts, logs, box, s, clock, named: (name: string) => calls.filter(c => c.name === name) }
+  return { calls, ran, sent, contexts, toasts, logs, notified, copied, box, s, clock, named: (name: string) => calls.filter(c => c.name === name) }
 }
 type W = ReturnType<typeof world>
 const BAND = { plugin: 'duomorph', component: 'AbovePrompt', surface: 'desktop', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 5, bodyColumns: 80, scroll: { offset: 0, bodyRows: 5 }, view: {} } } as any
@@ -563,6 +576,11 @@ test('the bar shows who is here, and only the buttons that can do something', as
   // Paused and offline: the person can still resume.
   expect((await see({ peer: away, sharing: false })).buttons).toEqual(['pause', 'mine'])
 
+  expect((await see({ peer: { ...VIEW.peer!, isAway: true } })).words).toMatch(/Omar does not have the room open/)
+  const waiting = await see({ peer: null, code: 'duo-x' })
+  expect(waiting.words).toMatch(/Waiting for your friend/)
+  expect(waiting.buttons).toEqual(['invite'])
+
   for (const none of [{ peer: null }, { isClosed: true }, { isHere: false }, null]) expect((await see(none)).buttons).toEqual([])
 })
 
@@ -590,6 +608,124 @@ test('the buttons share, pause and resume, and say what went wrong', async ($, o
   await ui.press({ key: 'pause' })
   expect(now.toasts.length).toBe(1)
   await ui.unmount()
+})
+
+test('the invite is one message with everything in it', async ($, on) => {
+  const w: World = { view: { peer: null, code: 'duo-abc' }, answers: { create: () => ({ code: 'duo-abc', name: 'Yassin' }) } }
+  const now = world(on, w)
+  await begin($, now.clock)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'invite' })
+  expect(now.copied[0]).toMatch(/nodejs\.org[\s\S]*claude plugin install duomorph --marketplace yassinamr0\/duomorph[\s\S]*\/room join duo-abc$/)
+  expect(now.toasts.at(-1)).toMatch(/Copied/)
+  w.broken = 'create'
+  await ui.press({ key: 'invite' })
+  expect(now.copied.length).toBe(1)
+  await ui.unmount()
+})
+
+test('a missing Node.js is explained, and nothing else stops working', async ($, on) => {
+  const w = world(on, { hasNoNode: true })
+  await begin($, w.clock)
+  expect((await command($, 'create Yassin')).text).toMatch(/needs Node\.js 22\.14 or newer.*could not be started.*nodejs\.org/)
+  expect((await type($, 'hello')).drop).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'git commit -m "x"' } as any)).deny).toBeUndefined()
+})
+
+test('the person hears once that the friend joined or wrote', async ($, on) => {
+  const w: World = { view: { feed: [{ n: 1, kind: 'note', text: 'Omar is here.', isStart: true }, { n: 2, kind: 'note', text: 'something else' }] } }
+  const now = world(on, w)
+  await begin($, now.clock)
+  expect(now.notified.length).toBe(1)
+  expect(now.notified[0]).toMatchObject({ text: 'Omar joined your room.', untilBack: true })
+  w.view = { feed: [said(3, 'are you there?'), said(4, 'from a Claude', { author: 'claude' })] }
+  await now.clock.advance(1100)
+  await now.clock.advance(1100)
+  expect(now.notified.map(n => n.text)).toEqual(['Omar joined your room.', 'are you there?'])
+  expect(now.notified[1].title).toBe('Omar')
+
+  // A terminal cannot wait, so it is asked where the person is.
+  Object.assign(w, { surfaces: ['terminal'], focus: 'focused', view: { feed: [said(5, 'one')] } })
+  await now.clock.advance(1100)
+  expect(now.notified.length).toBe(2)
+  Object.assign(w, { focus: 'blurred', view: { feed: [said(6, 'two')] } })
+  await now.clock.advance(1100)
+  expect(now.notified.at(-1).text).toBe('two')
+})
+
+test('names are offered after an @', async ($, on) => {
+  const w: World = {}
+  const now = world(on, w)
+  on('prompt.autocomplete', () => ({ suggestions: [{ text: '@file.ts' }] }))
+  await begin($, now.clock)
+  const offered = async (token: string) => (await $.prompt.autocomplete({ text: token, cursor: token.length, token, start: 0 })).suggestions.map((s: any) => s.text)
+  expect(await offered('@')).toEqual(['@claude ', '@omar-claude ', '@claudes ', '@file.ts'])
+  expect(await offered('@Om')).toEqual(['@omar-claude ', '@file.ts'])
+  w.view = null
+  await now.clock.advance(1100)
+  expect(await offered('@')).toEqual(['@file.ts'])
+})
+
+test('commits made while the friend was away are sent for a review once, and never with a secret unasked', async ($, on) => {
+  const w: World = { view: { toReview: true }, answers: { later: ({ step }: any) => step === 'look' ? { diffText: 'const a = 1', diffHash: 'h' } : { diffText: null } } }
+  const now = world(on, w)
+  await begin($, now.clock)
+  expect(now.named('later').slice(0, 2).map(c => c.args)).toEqual([{ step: 'look' }, { step: 'send', diffHash: 'h' }])
+  w.answers!.later = ({ step }: any) => step === 'look' ? { diffText: 'key = sk-123', diffHash: 'i' } : { diffText: null }
+  now.calls.length = 0
+  await now.clock.advance(1100)
+  expect(now.named('later').some(c => c.args.step === 'drop')).toBe(true)
+  expect(now.named('later').some(c => c.args.step === 'send' && c.args.diffHash === 'i')).toBe(false)
+})
+
+test('a commit nobody has reviewed is looked through for secrets first', async ($, on) => {
+  const gate = { action: 'confirm', ticket: 't1', summary: '', needsPerson: false, diffText: 'key = sk-123' }
+  const w: World = { answers: { gate: () => gate, begin: () => ({ ok: true, reason: '' }) } }
+  const now = world(on, w)
+  await begin($, now.clock)
+  const commit = async () => (await $.tool.call({ tool: 'Bash', command: 'git commit -m "x"' } as any)).deny
+  expect(await commit()).toMatch(/may contain a password or key/)
+  expect(now.named('begin').length).toBe(0)
+  w.say = 'Commit it'
+  expect(await commit()).toBeUndefined()
+  Object.assign(w, { say: 'Cancel' })
+  gate.diffText = 'const a = 1'
+  expect(await commit()).toBeUndefined()
+})
+
+test('Claude is told to commit when nobody can review, and to wait with a push', async ($, on) => {
+  const w = world(on, { answers: { propose: () => ({ isAway: true }) } })
+  await begin($, w.clock)
+  const run = async (input: object) => (await $.tool.run({ tool: 'mcp__duomorph__propose_commit', message: 'x', ...input } as any)) as any
+  expect((await run({})).result).toMatch(/Omar is away.*Commit it without/)
+  expect((await run({ kind: 'push' })).result).toMatch(/has to wait until Omar is back/)
+})
+
+test('a picture goes with the words, and is drawn and looked at on the other side', async ($, on) => {
+  // The first bytes of a PNG that is 400 by 200.
+  const png = btoa(String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 1, 144, 0, 0, 0, 200, 0, 0))
+  const w: World = { file: png, answers: { picture: ({ name }: any) => ({ file: `/data/${name}` }) } }
+  const now = world(on, w)
+  await begin($, now.clock)
+  const name = '0a-1.png'
+  const row = rowText(said(5, 'look', { pictures: [name, '0b-2.jpg'] }), VIEW)
+  expect(picturesIn(row)).toEqual([name, '0b-2.jpg'])
+  expect(picturesIn(rowText(said(5, `(room message 5)\n\n<room-notes>\nFile names of the pictures that came with this message. Look at them with view_picture when they matter: x.png`), VIEW))).toEqual([])
+  const ui = await $.ui.mount({ plugin: 'duomorph', component: 'UserMessage', surface: 'desktop', props: { text: framed(row), origin: { kind: 'plugin', name: 'duomorph' } } } as any)
+  const image = await ui.find({ type: 'Image' })
+  expect(image?.props).toMatchObject({ source: { png }, columns: 40, rows: 10 })
+  await ui.press({ key: name })
+  expect(now.named('open-picture')[0]?.args).toEqual({ name })
+  await ui.unmount()
+
+  await $.prompt.submit({ text: 'see', origin: { kind: 'sdk' }, wait: false, attachments: [{ type: 'document' }] } as any)
+  expect(now.toasts.at(-1)).toMatch(/Only pictures and words go to Omar/)
+  w.view = { peer: { ...VIEW.peer!, hasPictures: false } }
+  await $.prompt.submit({ text: 'see', origin: { kind: 'sdk' }, wait: false, attachments: [{ type: 'image', id: 'x' }] } as any)
+  expect(now.toasts.at(-1)).toMatch(/need the newest version/)
+
+  const seen = (await $.tool.run({ tool: 'mcp__duomorph__view_picture', file: name } as any)) as any
+  expect(seen.content).toEqual([{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } }])
 })
 
 test("a Claude's button writes its name in the message and keeps what was typed", async ($, on) => {
@@ -623,7 +759,7 @@ test('nobody can hide a part of their words from the person', () => {
 })
 
 test('words are matched whole, in any alphabet', () => {
-  const now = { slug: 'yassin', peer: { name: 'عمر', slug: 'عمر', isOnline: true, fingerprint: '' } }
+  const now = { slug: 'yassin', peer: { name: 'عمر', slug: 'عمر', isOnline: true, isAway: false, hasPictures: true, fingerprint: '' } }
   expect(mentions('hey @عمر-claude, look', now)).toEqual({ mine: false, friend: true })
   expect(mentions('@Claude?', now)).toEqual({ mine: true, friend: false })
   expect(mentions('@claudette @claude-code', now)).toEqual({ mine: false, friend: false })

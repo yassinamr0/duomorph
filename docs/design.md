@@ -56,6 +56,8 @@ Claude Code + plugin  --127.0.0.1-->  daemon  ==encrypted==>  relay  <==encrypte
 
 **An approval names one exact change.** It covers the hash of the staged diff, the commit it sits on, and whether it is a commit or a push. It lasts 10 minutes, works once, and is kept only in memory. It is checked when the command appears and again after the user confirms.
 
+**A friend who is away does not hold up a commit.** Away means offline, or with Claude Code closed while the background program still runs, which each side tells the other. Commits made then are kept as ranges in the room file. When the friend is back, each range goes over as one review of what it changed in all, with its last commit named, so that both sides can remember every commit in it as approved. A push always needs the approval.
+
 **Pushes are checked by commit.** The commit that comes out of an approved change is remembered. A push passes when every outgoing commit is one of those, so a commit made by hand or changed by a git hook is stopped here. The other Claude can also approve a whole push.
 
 **Only simple git commands pass.** Working out what any shell line does is not possible. The gate accepts two plain forms and refuses other commits and pushes with a reason Claude can act on.
@@ -70,7 +72,7 @@ Claude Code + plugin  --127.0.0.1-->  daemon  ==encrypted==>  relay  <==encrypte
 
 **The receiver asks for each piece.** At most four pieces of 512 KB are on their way. So the relay never holds much, and after a lost connection the transfer goes on from where it was.
 
-**Approved commits start a sync, and nothing else does.** Both Claudes have seen those. A commit made by hand goes along with the next one.
+**Approved commits start a sync, and nothing else does.** Both Claudes have seen those. Commits made while the friend was away start one once they are approved. A commit made by hand goes along with the next one.
 
 **Your copy moves only when that loses nothing.** Before anything changes, the files that are coming are compared with what is changed, new or ignored here. Git itself would overwrite ignored files. If one is in the way, nothing moves, and it is tried again every few seconds. Nothing is ever stashed.
 
@@ -84,4 +86,4 @@ Claude Code + plugin  --127.0.0.1-->  daemon  ==encrypted==>  relay  <==encrypte
 
 ## Left out on purpose
 
-More than two people, more than one room, sending pictures, voice, sending single files, and sharing more than one branch at a time.
+More than two people, more than one room, voice, sending single files, and sharing more than one branch at a time.

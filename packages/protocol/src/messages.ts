@@ -5,7 +5,7 @@ export const PROTOCOL_VERSION = 2
 /** Larger diffs are refused, never cut: a reviewer must see everything they approve. */
 export const MAX_DIFF_BYTES = 200 * 1024
 export const MAX_TEXT = 20_000
-/** A project travels in pieces of this size. In a message they stay under the megabyte a relay passes on. */
+/** A project or a picture travels in pieces of this size. In a message they stay under the megabyte a relay passes on. */
 export const PACK_PIECE = 512 * 1024
 
 export type Claim = { path: string; owner: string; ttlMs: number }
@@ -14,20 +14,25 @@ export type Payloads = {
   /**
    * Something a person or a Claude said. `ask` wants the other side's Claude to answer. `hops` counts how many times
    * in a row the Claudes passed this on without a person, and `ended` says the sender's side stopped it there.
-   * With `turn` it closes the live messages of that turn, and is the text to keep.
+   * With `turn` it closes the live messages of that turn, and is the text to keep. `pictures` went ahead, as `picture`.
    */
-  chat: { author: 'human' | 'claude'; text: string; ask?: boolean; hops?: number; turn?: string; ended?: boolean }
+  chat: { author: 'human' | 'claude'; text: string; ask?: boolean; hops?: number; turn?: string; ended?: boolean; pictures?: string[] }
+  /** A piece of a picture, for a chat message that follows. Only for a side that has told its version: 0.3 does not know it. */
+  picture: { id: string; at: number; size: number; data: string }
   /** What a Claude is doing right now. Nothing is lost when one goes missing. */
   live: { turn: string; part: 'doing' | 'text'; text: string }
-  /** Hashes that say which project this side has open, so both know whether it is the same one, and the commit it is at. */
-  project: { ids: string[]; head?: string }
+  /**
+   * Hashes that say which project this side has open, so both know whether it is the same one, and the commit it is at.
+   * `isAway`: this computer is on, but Claude Code is closed there. `version` is that of the program, from 0.4 on.
+   */
+  project: { ids: string[]; head?: string; version?: string; isAway?: boolean }
   /** Commits of a project, as a git bundle the other side can ask for. With size 0 it only says where this side is. `isPart` needs earlier ones. */
   'pack.offer': { id: string; name: string; branch: string; head: string; ids: string[]; size: number; hash: string; isPart: boolean }
   'pack.want': { id: string; at: number }
   'pack.data': { id: string; at: number; data: string }
   /** `part`: what the pack builds on is missing here. `held`: the person has to allow it first. `off`: they do not want it. */
   'pack.result': { id: string; status: 'ok' | 'held' | 'part' | 'off' | 'no'; reason: string }
-  /** `chat`, `propose` and `review` are sent again after a lost connection until this comes back. */
+  /** `chat`, `picture`, `propose` and `review` are sent again after a lost connection until this comes back. */
   ack: { id: string }
   'claim.request': { paths: string[] }
   'claim.result': { requestId: string; ok: boolean; reason: string }
@@ -37,7 +42,9 @@ export type Payloads = {
   'lock.release': Record<string, never>
   /** Sent by the host, who alone decides claims and the push lock. */
   state: { claims: Claim[]; lock: { owner: string; ttlMs: number } | null }
+  /** With `tip` the change is committed already, as all that came after `head` up to there: the other side was away. */
   propose: {
+    tip?: string
     kind: 'commit' | 'push'
     head: string
     diffHash: string
@@ -71,19 +78,22 @@ const paths = listOf(text(1024, 1), 500)
 const reason = text(4000)
 const result = object({ requestId: id, ok: bool, reason })
 const hash = text(64, 64)
+const piece = text(Math.ceil(PACK_PIECE * 4 / 3) + 8)
 const empty = object({})
 
 const CHECKS: { [K in MessageType]: Check } = {
   chat: object({
     author: oneOf('human', 'claude'), text: text(MAX_TEXT), ask: maybe(bool), hops: maybe(count), turn: maybe(id), ended: maybe(bool),
+    pictures: maybe(listOf(id, 10)),
   }),
+  picture: object({ id, at: count, size: count, data: piece }),
   live: object({ turn: id, part: oneOf('doing', 'text'), text: text(MAX_TEXT) }),
-  project: object({ ids: listOf(hash, 20), head: maybe(text(64)) }),
+  project: object({ ids: listOf(hash, 20), head: maybe(text(64)), version: maybe(text(30)), isAway: maybe(bool) }),
   'pack.offer': object({
     id, name: text(100, 1), branch: text(250, 1), head: text(64, 40), ids: listOf(hash, 20), size: count, hash, isPart: bool,
   }),
   'pack.want': object({ id, at: count }),
-  'pack.data': object({ id, at: count, data: text(Math.ceil(PACK_PIECE * 4 / 3) + 8) }),
+  'pack.data': object({ id, at: count, data: piece }),
   'pack.result': object({ id, status: oneOf('ok', 'held', 'part', 'off', 'no'), reason }),
   ack: object({ id }),
   'claim.request': object({ paths }),
@@ -98,7 +108,7 @@ const CHECKS: { [K in MessageType]: Check } = {
   }),
   propose: object({
     kind: oneOf('commit', 'push'), head: text(64, 1), diffHash: hash,
-    diff: text(Math.ceil(MAX_DIFF_BYTES * 4 / 3) + 8), message: reason, files: paths, ttlMs: ttl,
+    diff: text(Math.ceil(MAX_DIFF_BYTES * 4 / 3) + 8), message: reason, files: paths, ttlMs: ttl, tip: maybe(text(64)),
   }),
   review: object({ proposalId: id, approve: bool, reason, head: text(64, 1), diffHash: hash }),
   bye: empty,

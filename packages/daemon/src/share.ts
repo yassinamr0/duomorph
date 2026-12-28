@@ -1,10 +1,10 @@
 import { createHash, randomUUID, type Hash } from 'node:crypto'
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { cleanText, PACK_PIECE, type MessageType, type Payloads } from '@yassinamr0/duomorph-protocol'
 import {
-  branchOf, change, commitAt, exists, findRepo, git, gitSlow, headOf, isAncestor, line, lines, list, mergeOf, parentsOf, projectIds, UNBORN,
+  branchOf, change, commitAt, EMPTY_TREE, exists, findRepo, git, gitSlow, headOf, isAncestor, line, lines, list, mergeOf, parentsOf, projectIds, UNBORN, type Repo,
 } from './git.js'
 import type { RoomFile } from './room.js'
 
@@ -12,7 +12,13 @@ const MAX_PACK = 100 << 20
 /** Pieces on their way at one time. The relay holds them in memory, so it must not be many. */
 const WINDOW = 4
 const PATIENCE_MS = 20_000
+/** Folders that hold everything of someone, and are no project. */
+const PERSONAL = /^(desktop|documents|downloads|pictures|music|movies|videos|public|library|appdata|onedrive.*|icloud.*|dropbox|google drive)$/i
+const PRIVATE_LINES = ['.env', '.env.*', '!.env.example', '!.env.sample', '!.env.template', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore']
+const MADE_AGAIN = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.DS_Store', 'Thumbs.db']
 const PRIVATE = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|jks|keystore))$/i
+/** Names that may hold a secret. Wider, so also with some that do not. */
+export const SENSITIVE = /(^|\/)(\.env[^/]*|\.git|\.ssh|\.aws|\.npmrc|\.netrc|\.pypirc|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential|password|token)[^/]*)(\/|$)/i
 /** What the room does by itself in someone's project runs none of its hooks, asks for no signature and hides no changes away. */
 const QUIETLY = ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-c', 'merge.autoStash=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']
 
@@ -112,12 +118,60 @@ export class Share {
 
   // ---- giving
 
+  /** Makes a folder without git a project, with everything in it as the first commit. Answers with how many files that is. */
+  private async makeProject(cwd: string): Promise<number> {
+    await git(this.home, '--version').catch(() => { throw new Error('Git is not installed on this computer, and sharing needs it. Get it from git-scm.com, install it, then close Claude Code and open it again.') })
+    const folder = realpathSync.native(cwd)
+    const above = path.dirname(folder)
+    if (above === folder || this.isHome(folder)) throw new Error('This would share your whole home folder. Open the folder of the project first.')
+    const home = realpathSync.native(this.home)
+    if (PERSONAL.test(path.basename(folder)) && (samePlace(above, home) || PERSONAL.test(path.basename(above)))) throw new Error(`This would share your whole ${path.basename(folder)} folder. Open the folder of the project first.`)
+    // Git may see one here and refuse to touch it, as when it belongs to another user.
+    for (let place = folder; place !== path.dirname(place) && !this.isHome(place); place = path.dirname(place)) {
+      if (existsSync(path.join(place, '.git'))) throw new Error(`There is a git project in ${place}, but git cannot open it: ${await git(place, 'status').then(() => 'try again', (error: Error) => error.message.split('\n')[0])}`)
+    }
+    if (!readdirSync(folder).length) throw new Error('This folder is empty, so there is nothing to share yet.')
+    const ignore = path.join(folder, '.gitignore')
+    const isIgnoreMade = !existsSync(ignore)
+    try {
+      await git(folder, 'init', '-q')
+      await git(folder, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+      if (isIgnoreMade) writeFileSync(ignore, [...MADE_AGAIN, ...PRIVATE_LINES, ''].join('\n'))
+      mkdirSync(path.join(folder, '.git', 'info'), { recursive: true })
+      appendFileSync(path.join(folder, '.git', 'info', 'exclude'), `\n${PRIVATE_LINES.join('\n')}\n`)
+      const files = await list(folder, 'ls-files', '--others', '--exclude-standard', '-z')
+      const inner = files.find(f => f.endsWith('/'))
+      if (inner) throw new Error(`There is another git project inside this folder, in ${inner.slice(0, -1)}. Open that one, or a folder without one in it.`)
+      if (files.every(f => f === '.gitignore')) throw new Error('There is nothing here to share, only files that look private or are made again by themselves.')
+      const bytes = files.reduce((sum, f) => sum + (lstatSync(path.join(folder, f), { throwIfNoEntry: false })?.size ?? 0), 0)
+      if (bytes > MAX_PACK) throw new Error(tooBig(bytes))
+      await this.nameFor(folder)
+      await gitSlow(folder, ...QUIETLY, 'add', '--all')
+      await gitSlow(folder, ...QUIETLY, 'commit', '-q', '--no-verify', '-m', 'Start')
+      return files.length
+    } catch (error) {
+      // Only what was made here just now.
+      rmSync(path.join(folder, '.git'), { recursive: true, force: true })
+      if (isIgnoreMade) rmSync(ignore, { force: true })
+      throw error
+    }
+  }
+  /** Without a name git refuses to commit, and the first commit would fail for a reason nobody expects. */
+  private async nameFor(top: string) {
+    if (await line(top, 'config', 'user.email').catch(() => '')) return
+    await git(top, 'config', 'user.name', this.room.file!.name)
+    await git(top, 'config', 'user.email', 'friend@duomorph.invalid')
+  }
+
   /** The person wants the friend to have this project. */
-  async begin(cwd: string): Promise<{ name: string; branch: string; bytes: number; changed: number; secrets: string[] }> {
+  async begin(cwd: string): Promise<{ name: string; branch: string; bytes: number; changed: number; secrets: string[]; made: number }> {
     const f = this.room.file!
+    const isProject = (repo: Repo | null) => repo !== null && (!this.isHome(repo.top) || samePlace(repo.top, realpathSync.native(cwd)))
+    // One after the other, so that a button pressed twice does not find a project that is half made.
+    const made = await this.inTurn(async () => isProject(await findRepo(cwd)) ? 0 : this.makeProject(cwd))
+    if (made) await this.room.look()
     const repo = await findRepo(cwd)
-    if (!repo || (this.isHome(repo.top) && !samePlace(repo.top, realpathSync.native(cwd)))) throw new Error('This folder is not a git project yet, and only committed files can be shared. Ask your Claude to make it one and commit the files, then try again.')
-    const { top } = repo
+    const { top } = repo!
     if (this.isHome(top)) throw new Error('This would share your whole home folder. Open the folder of the project first.')
     const [branch, head] = [await branchOf(top), await headOf(top)]
     if (head === UNBORN) throw new Error('Nothing is committed here yet, and only committed files can be shared. Commit first, then try again.')
@@ -138,7 +192,7 @@ export class Share {
     this.room.save()
     const [status, files] = [await list(top, 'status', '--porcelain', '-z'), await list(top, 'ls-files', '-z')]
     void this.send()
-    return { name, branch, bytes, changed: status.length, secrets: files.filter(p => PRIVATE.test(p)) }
+    return { name, branch, bytes, changed: status.length, secrets: files.filter(p => PRIVATE.test(p) || (made > 0 && SENSITIVE.test(p) && !/\.env\.(example|sample|template)$/i.test(p))), made }
   }
   /** This side stops giving and taking. Both copies stay as they are. */
   end(): void {
@@ -397,11 +451,7 @@ export class Share {
         await git(top, 'init', '-q')
         await git(top, 'symbolic-ref', 'HEAD', `refs/heads/${offer.branch}`)
         await this.fetch(top, pack!, offer)
-        // Without a name git refuses to commit, and the first commit would fail for a reason nobody expects.
-        if (!await line(top, 'config', 'user.email').catch(() => '')) {
-          await git(top, 'config', 'user.name', f.name)
-          await git(top, 'config', 'user.email', 'friend@duomorph.invalid')
-        }
+        await this.nameFor(top)
       } catch (error) {
         // Only what was made here just now.
         rmSync(isFolderMade ? top : path.join(top, '.git'), { recursive: true, force: true })
@@ -435,6 +485,7 @@ export class Share {
   /** Commits that arrive count as agreed on when this side's Claude approved exactly them, or when git makes the same merge by itself. */
   private async trust(top: string, head: string) {
     const f = this.room.file!
+    for (const r of f.reviewed ?? []) await this.trustRange(top, r)
     const known = new Set(f.approvedCommits)
     for (const commit of (await lines(top, 'rev-list', '--max-count=100', head, '--not', 'HEAD').catch(() => [])).filter(c => !known.has(c))) {
       const [first, second, ...others] = await parentsOf(top, commit)
@@ -445,6 +496,16 @@ export class Share {
       if (isAgreed) f.approvedCommits.push(commit)
     }
     f.approvedCommits = f.approvedCommits.slice(-500)
+  }
+  /** Commits that were made while this side was away, and approved here as one change. They may arrive before the approval or after it. */
+  async trustRange(top: string, { head, tip, diffHash }: { head: string; tip?: string; diffHash: string }): Promise<void> {
+    const f = this.room.file!
+    if (!tip || !/^[0-9a-f]{40,64}$/.test(tip) || f.approvedCommits.includes(tip) || !await exists(top, tip)) return
+    const isFirst = head === UNBORN
+    if (!isFirst && !(/^[0-9a-f]{40,64}$/.test(head) && await isAncestor(top, head, tip))) return
+    if ((await change(top, head, [isFirst ? EMPTY_TREE : head, tip])).diffHash !== diffHash) return
+    f.approvedCommits.push(...await lines(top, 'rev-list', '--max-count=200', tip, ...(isFirst ? [] : [`^${head}`])))
+    this.room.save()
   }
 
   // ---- bringing both together
