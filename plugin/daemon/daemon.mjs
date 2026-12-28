@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Built by scripts/bundle.mjs from packages/daemon 0.3.0 (MIT). Do not edit.
+// Built by scripts/bundle.mjs from packages/daemon 0.3.1 (MIT). Do not edit.
 
 // packages/daemon/dist/cli.js
 import { execFileSync, spawn } from "node:child_process";
@@ -19,7 +19,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 var NAME = "duomorph";
-var VERSION = "0.3.0";
+var VERSION = "0.3.1";
 var RELAY = "duomorph-relay.yassincemal777.workers.dev";
 var dataDir = () => process.env.ROOM_DATA_DIR ?? path.join(homedir(), `.${NAME}`);
 function readJson(file) {
@@ -963,6 +963,7 @@ ${commits.join("\n")}`);
       return;
     s.isAnswered = true;
     s.asked = Math.max(s.asked, at);
+    this.room.moved();
     const piece = Buffer.alloc(Math.min(PACK_PIECE, s.offer.size - at));
     const file = openSync(s.file, "r");
     try {
@@ -1033,9 +1034,11 @@ ${commits.join("\n")}`);
     this.room.note(`The project ${folderName(offer.name)} could not be taken over: ${error.message}`);
   }
   dropGetting() {
-    if (this.getting)
-      rmSync(this.getting.file, { force: true });
+    if (!this.getting)
+      return;
+    rmSync(this.getting.file, { force: true });
     this.getting = null;
+    this.room.moved();
   }
   async take(offer) {
     if (!this.room.file)
@@ -1084,6 +1087,7 @@ ${commits.join("\n")}`);
       }
       g.hash.update(piece);
       g.at += piece.length;
+      this.room.moved();
       if (g.at < g.offer.size)
         return this.ask();
       if (g.hash.digest("hex") !== g.offer.hash)
@@ -1407,6 +1411,7 @@ var Room = class {
       note: (text3) => room.file && room.note(text3),
       log: (kind, text3) => room.logSent(kind, text3),
       save: () => room.save(),
+      moved: () => room.changed(),
       whenAllowed: (why, run3) => {
         const f = room.file;
         const isNow = f.trust && !f.guard && f.sharing;
@@ -1636,7 +1641,7 @@ var Room = class {
       if (isNew)
         this.meetPeer(link);
       if (isNew)
-        this.note(`${this.friend} is here. What you type now goes to both of you.`);
+        this.note(`${this.friend} is here. What you type now goes to both of you.`, true);
       else if (this.isAway)
         this.note(`${this.friend} is back.`);
       this.isAway = false;
@@ -1735,9 +1740,10 @@ var Room = class {
       this.feed.shift();
     this.changed();
   }
-  note(text3) {
+  /** `isStart` has the plugin show both people what they can type. */
+  note(text3, isStart = false) {
     this.keep("chat", { who: "room", text: text3 });
-    this.push({ kind: "note", text: text3 });
+    this.push({ kind: "note", text: text3, ...isStart && { isStart } });
   }
   /** Something this side said, for the friend to see. */
   say(author, text3, { ask = false, hops = 0, turn } = {}) {

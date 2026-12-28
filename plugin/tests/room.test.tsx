@@ -33,6 +33,9 @@ function world(on: On, w: World = {}) {
   const sent: string[] = []
   const contexts: (readonly string[])[] = []
   const toasts: string[] = []
+  const logs: string[] = []
+  /** The prompt box. Null when no box can be filled. */
+  const box = { text: '' as string | null }
   const s = { asked: 0, rev: 0, turns: 0, isStopped: false }
   const time = mock.clock(on)
   const held: (() => void)[] = []
@@ -51,7 +54,13 @@ function world(on: On, w: World = {}) {
   on('session.redact', (_, e) => ({ value: (e as any).text.replace(/sk-\w+/g, '[REDACTED]') }) as any)
   on('ui.status', () => ({ value: undefined }) as any)
   on('ui.toast', (_, e) => { toasts.push(String((e as any).text)); return { value: undefined } as any })
-  on('ui.log', () => ({ value: undefined }) as any)
+  on('ui.log', (_, e) => { if ((e as any).to !== 'debug') logs.push(String((e as any).text)); return { value: undefined } as any })
+  on('prompt.read', () => ({ value: { text: box.text ?? '', cursor: 0 } }) as any)
+  on('prompt.fill', (_, e) => {
+    if (box.text === null) return { isFilled: false } as any
+    box.text = e.mode === 'replace' ? e.text : e.text + box.text
+    return { isFilled: true } as any
+  })
   on('fs.read', () => ({ value: { base64: w.daemon ?? DAEMON } }) as any)
   on('fs.exists', () => ({ value: w.view !== null }) as any)
   on('process.run', () => (w.isDaemonDown
@@ -89,9 +98,10 @@ function world(on: On, w: World = {}) {
     for (const text of w.model ?? ['ok']) yield { kind: 'text', index: 0, text }
     return { turnId: e.turnId, index: e.index, answer: (w.model ?? ['ok']).join(''), toolUses: [], stopReason: 'end_turn', usage: null }
   } as any)
-  return { calls, ran, sent, contexts, toasts, s, clock, named: (name: string) => calls.filter(c => c.name === name) }
+  return { calls, ran, sent, contexts, toasts, logs, box, s, clock, named: (name: string) => calls.filter(c => c.name === name) }
 }
 type W = ReturnType<typeof world>
+const BAND = { plugin: 'duomorph', component: 'AbovePrompt', surface: 'desktop', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 5, bodyColumns: 80, scroll: { offset: 0, bodyRows: 5 }, view: {} } } as any
 const begin = async ($: any, clock: { advance(ms: number): Promise<void> }) => {
   await $.session.start({ cwd: REPO, surface: 'desktop', isInteractive: true })
   await clock.advance(1100)
@@ -351,7 +361,7 @@ test('a message Claude Code does not take after Stop waits above the prompt and 
   await begin($, w.clock)
   await w.clock.advance(3000)
   expect([w.sent, w.named('shown')]).toEqual([[], []])
-  const band = await $.ui.mount({ plugin: 'duomorph', component: 'AbovePrompt', surface: 'desktop', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 5, bodyColumns: 80, scroll: { offset: 0, bodyRows: 5 }, view: {} } } as any)
+  const band = await $.ui.mount(BAND)
   expect(await band.find({ type: 'Text', text: /are you there/ })).toBeDefined()
   await band.unmount()
   w.s.isStopped = false
@@ -483,7 +493,7 @@ test('a room starts with one line to send, and commands say what they did', asyn
   const run = async (args: string) => (await command($, args)).text
   expect(await run('create Yassin')).toMatch(/\n\/room join duo-abc\n[\s\S]*see you as Yassin[\s\S]*This room is open/)
   expect(w.named('create')[0]?.args).toEqual({ cwd: REPO, session: 's1', name: 'Yassin' })
-  expect(await run('join /room join duo-abc')).toMatch(/You are in Omar's room[\s\S]*@claudes/)
+  expect(await run('join /room join duo-abc')).toMatch(/You are in Omar's room[\s\S]*This room is open/)
   expect(w.named('join')[0]?.args).toEqual({ cwd: REPO, session: 's1', code: 'duo-abc', name: 'Yassin' })
   expect(await run('join')).toMatch(/Paste the code/)
   expect(await run('always maybe')).toMatch(/on or off/)
@@ -492,6 +502,117 @@ test('a room starts with one line to send, and commands say what they did', asyn
   expect(await run('what')).toMatch(/\/room create/)
   const stranger: any = await $.command.run({ command: 'room', args: 'leave', origin: { kind: 'plugin', name: 'other' } } as any)
   expect(stranger.text).toMatch(/Only the user/)
+})
+
+test('when the room starts, both people see what they can type', async ($, on) => {
+  const w = world(on, { view: { feed: [{ n: 8, kind: 'note', text: 'Omar is here.', isStart: true }] } })
+  await begin($, w.clock)
+  const { row } = (await next($, w))!
+  expect(w.s.asked).toBe(0)
+  const ui = await $.ui.mount({ plugin: 'duomorph', component: 'UserMessage', surface: 'desktop', props: { text: row, origin: { kind: 'plugin', name: 'duomorph' }, isExpanded: false } } as any)
+  expect((await ui.findAll({ type: 'Text' })).map((t: any) => t.text)).toEqual(['Omar is here.'])
+  const [list, ...others] = await ui.findAll({ type: 'Markdown' })
+  expect(others).toEqual([])
+  const words = JSON.stringify(list)
+  expect(words).toMatch(/`@omar-claude` \| Calls your friend's Claude \|[\s\S]*`\/room share`[\s\S]*`\/room help` \| Shows every command \|/)
+  expect(words).not.toMatch(/room message/)
+  await ui.unmount()
+})
+
+/** What the bar shows. A progress bar is drawn as words and boxes. */
+async function bar($: any) {
+  const ui = await $.ui.mount(BAND)
+  const all = async (type: string) => await ui.findAll({ type }) as any[]
+  const seen = { words: (await all('Text')).map(t => t.text).join(' '), buttons: (await all('Button')).map(b => b.key) }
+  await ui.unmount()
+  return seen
+}
+const TOGETHER = ['mine', 'theirs', 'both']
+
+test('the bar shows who is here, and only the buttons that can do something', async ($, on) => {
+  const w: World = { view: {} }
+  const { clock } = world(on, w)
+  await begin($, clock)
+  const see = async (view: Partial<RoomView> | null) => {
+    w.view = view
+    await clock.advance(1100)
+    return bar($)
+  }
+  const omar = VIEW.peer!
+  const away = { ...omar, isOnline: false }
+  const here = await see({})
+  expect(here.words).toMatch(/Omar is here/)
+  expect(here.buttons).toEqual(['share', 'pause', ...TOGETHER])
+
+  const sending = await see({ shared: { ...SHARED, moving: { isMine: true, percent: 40 } } })
+  expect(sending.words).toMatch(/Sending shop to Omar 40%/)
+  expect(sending.buttons).toEqual(['pause', ...TOGETHER])
+  expect((await see({ shared: { ...SHARED, moving: { isMine: false, percent: 7 } } })).words).toMatch(/Receiving shop from Omar 7%/)
+  const shared = await see({ shared: SHARED })
+  expect(shared.words).toMatch(/Omar is here, sharing shop/)
+  expect(shared.words).not.toMatch(/%/)
+  expect(shared.buttons).toEqual(['pause', ...TOGETHER])
+
+  const paused = await see({ sharing: false, shared: { ...SHARED, moving: { isMine: true, percent: 40 } } })
+  expect(paused.words).toMatch(/Paused\. Nothing you type is sent/)
+  expect(paused.words).not.toMatch(/%/)
+  expect(paused.buttons).toEqual(['pause', 'mine'])
+  const offline = await see({ peer: away })
+  expect(offline.words).toMatch(/Omar is offline/)
+  expect(offline.buttons).toEqual(['mine'])
+  // Paused and offline: the person can still resume.
+  expect((await see({ peer: away, sharing: false })).buttons).toEqual(['pause', 'mine'])
+
+  for (const none of [{ peer: null }, { isClosed: true }, { isHere: false }, null]) expect((await see(none)).buttons).toEqual([])
+})
+
+test('the buttons share, pause and resume, and say what went wrong', async ($, on) => {
+  const answer = { name: 'shop', branch: 'main', isOnline: true, changed: 0, secrets: ['.env'] }
+  const w: World = { view: {}, answers: { share: () => answer } }
+  const now = world(on, w)
+  await begin($, now.clock)
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    await ui.press({ key: 'share' })
+    await ui.press({ key: 'pause' })
+    await ui.unmount()
+  }
+  expect(now.named('share').map(c => c.args)).toEqual([{ cwd: REPO, isOn: true }, { cwd: REPO, isOn: true }])
+  expect(now.logs[0]).toMatch(/Sharing shop, branch main[\s\S]*private and go along: \.env/)
+  expect(now.named('set').map(c => c.args)).toEqual([{ name: 'sharing', value: false }, { name: 'sharing', value: false }])
+
+  w.view = { sharing: false }
+  await now.clock.advance(1100)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'pause' })
+  expect(now.named('set').at(-1)?.args).toEqual({ name: 'sharing', value: true })
+  w.broken = 'set'
+  await ui.press({ key: 'pause' })
+  expect(now.toasts.length).toBe(1)
+  await ui.unmount()
+})
+
+test("a Claude's button writes its name in the message and keeps what was typed", async ($, on) => {
+  const w = world(on, {})
+  await begin($, w.clock)
+  const ui = await $.ui.mount(BAND)
+  const press = async (key: string) => {
+    await ui.press({ key })
+    return w.box.text
+  }
+  expect(await press('mine')).toBe('@claude ')
+  w.box.text = 'check the menu'
+  expect(await press('theirs')).toBe('@omar-claude check the menu')
+  expect(await press('both')).toBe('@claudes check the menu')
+  expect(await press('both')).toBe('@claudes check the menu')
+  expect(await press('mine')).toBe('@claude check the menu')
+  w.box.text = '@claudette said hi'
+  expect(await press('mine')).toBe('@claude @claudette said hi')
+  w.box.text = null
+  await press('theirs')
+  expect(w.toasts.at(-1)).toBe('Type @omar-claude in your message.')
+  expect(w.sent).toEqual([])
+  await ui.unmount()
 })
 
 test('nobody can hide a part of their words from the person', () => {

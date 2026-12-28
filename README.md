@@ -36,7 +36,7 @@ It prints one line, `/room join duo-...`. Send it to your friend privately, and 
 /room join duo-... Omar
 ```
 
-You are in a room together. Just type. Without a name, the last one you used counts, or else the one git knows.
+You are in a room together, and both of you see a short list of what you can type. `/room help` shows every command. Without a name, the last one you used counts, or else the one git knows.
 
 ## Talking
 
@@ -46,6 +46,8 @@ You are in a room together. Just type. Without a name, the last one you used cou
 | `@claude can you fix it?` | Your own Claude does it, and your friend watches |
 | `@omar-claude can you fix it?` | Omar's Claude does it on Omar's computer, and you watch |
 | `@claudes split this up` | Yours answers first, then your friend's |
+
+A bar above the message box shows whether your friend is here. Its buttons put a Claude's name in your message, share the project, and pause the room.
 
 When a Claude writes the other's name, the other one answers. After ten answers to each other without a word from a person they stop, so they cannot use up your plans overnight.
 

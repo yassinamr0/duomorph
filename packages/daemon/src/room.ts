@@ -83,7 +83,7 @@ type Proposal = Payloads['propose'] & {
 }
 /** What the session still has to show, or do. */
 type News =
-  | { kind: 'note'; text: string }
+  | { kind: 'note'; text: string; isStart?: boolean }
   /** `ask` starts this side's Claude. A Claude's message is shown first and asks in an item of its own, with the words in `about`. */
   | { kind: 'chat'; author: 'human' | 'claude'; text: string; ask: boolean; hops: number; about?: string }
   | { kind: 'live'; turn: string }
@@ -187,6 +187,7 @@ export class Room {
       note: text => room.file && room.note(text),
       log: (kind, text) => room.logSent(kind, text),
       save: () => room.save(),
+      moved: () => room.changed(),
       whenAllowed: (why, run) => {
         const f = room.file!
         const isNow = f.trust && !f.guard && f.sharing
@@ -385,7 +386,7 @@ export class Room {
       this.lostAt = 0
       const isNew = !this.file.peer
       if (isNew) this.meetPeer(link)
-      if (isNew) this.note(`${this.friend} is here. What you type now goes to both of you.`)
+      if (isNew) this.note(`${this.friend} is here. What you type now goes to both of you.`, true)
       else if (this.isAway) this.note(`${this.friend} is back.`)
       this.isAway = false
       this.save()
@@ -475,9 +476,10 @@ export class Room {
     if (this.feed.length > KEEP) this.feed.shift()
     this.changed()
   }
-  private note(text: string) {
+  /** `isStart` has the plugin show both people what they can type. */
+  private note(text: string, isStart = false) {
     this.keep('chat', { who: 'room', text })
-    this.push({ kind: 'note', text })
+    this.push({ kind: 'note', text, ...(isStart && { isStart }) })
   }
 
   /** Something this side said, for the friend to see. */

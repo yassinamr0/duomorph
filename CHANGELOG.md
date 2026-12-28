@@ -2,6 +2,11 @@
 
 All packages and the plugin share one version. This project follows [semantic versioning](https://semver.org).
 
+## 0.3.1 (early version, not on npm)
+
+- When a room starts, both people see a short list of what they can type and what it does. `/room help` shows every command, now as tables.
+- A bar above the message box shows whether your friend is here and how far a project is while it is sent. Its buttons share the project, pause the room and put a Claude's name in your message.
+
 ## 0.3.0 (early version, not on npm)
 
 - `/room share` gives your friend a copy of your project with its history, through the room. No GitHub, account or clone is needed.

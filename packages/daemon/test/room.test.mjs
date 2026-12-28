@@ -10,6 +10,7 @@ describe('two people in a room', { concurrency: 5 }, () => {
 test('what is said goes both ways once, labelled, and a pause keeps the rest here', async t => {
   const { host, guest, look, a } = await pair(t)
   assert.match(await notes(look.a), /Omar is here/)
+  for (const side of [look.a, look.b]) assert.equal((await side()).feed.filter(i => i.isStart).length, 1, 'both see once what they can type')
   host.say('human', 'hi Omar')
   guest.say('claude', 'hello from a Claude')
   await until('both arrive', async () => (await feed(look.a)).length && (await feed(look.b)).length)

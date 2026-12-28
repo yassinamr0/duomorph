@@ -102,6 +102,38 @@ test('inside another project it goes to a place of its own', async t => {
   assert.deepEqual(readdirSync(b).sort(), ['.git', 'other.txt'])
 })
 
+test('both sessions see how far a project is, and when it is done', async t => {
+  const { a, b, host, guest } = await apart(t, async ({ a }) => {
+    put(randomBytes(9 << 20), a, 'big.bin')
+    await git(a, 'add', '.')
+    await git(a, 'commit', '-q', '-m', 'big')
+  })
+  // As the plugin asks: with the number of what it has, it hears only of changes.
+  const watch = (room, ...place) => {
+    const it = { rev: -1, percents: new Set(), moving: null }
+    it.look = async () => {
+      const got = await room.view(...place, it.rev)
+      it.rev = got.rev
+      if (got.room) it.moving = got.room.shared?.moving ?? null
+      if (it.moving) it.percents.add(it.moving.percent)
+    }
+    return it
+  }
+  const [mine, theirs] = [watch(host, a, 'A'), watch(guest, b, 'B')]
+  await host.shareProject(a, true)
+  await until('it is there and neither shows it as moving', async () => {
+    await Promise.all([mine.look(), theirs.look()])
+    return existsSync(path.join(b, 'big.bin')) && !mine.moving && !theirs.moving
+  })
+  await new Promise(r => setTimeout(r, 300))
+  await Promise.all([mine.look(), theirs.look()])
+  assert.deepEqual([mine.moving, theirs.moving], [null, null])
+  for (const { percents } of [mine, theirs]) {
+    assert.ok(percents.size > 2, `${[...percents]}`)
+    assert.deepEqual([...percents], [...percents].sort((x, y) => x - y))
+  }
+})
+
 test('a big project survives a lost connection and a pause', async t => {
   const big = randomBytes(9 << 20)
   const { a, b, host, look } = await apart(t, async ({ a }) => {
@@ -176,7 +208,7 @@ test('nothing the other side says can leave the folder or fill the disk', async 
   const posted = []
   const share = new Share(path.join(root, 'data'), {
     file: { cwd, repo: null, guard: false, sharing: true, approvedCommits: [], role: 'guest', name: 'Omar' }, friend: 'Yassin', isLinked: true, isBusy: false,
-    post: (type, payload) => posted.push([type, payload]), note: text => said.push(text), log() {}, save() {}, whenAllowed: (_, run) => (run(), true), look: async () => {}, combine() {},
+    post: (type, payload) => posted.push([type, payload]), note: text => said.push(text), log() {}, save() {}, moved() {}, whenAllowed: (_, run) => (run(), true), look: async () => {}, combine() {},
   }, root)
   const data = randomBytes(1000)
   const offer = { id: 'p', name: 'x', branch: 'main', head: 'a'.repeat(40), ids: [], size: data.length, hash: createHash('sha256').update(data).digest('hex'), isPart: false }

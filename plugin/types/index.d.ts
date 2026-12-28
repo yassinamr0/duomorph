@@ -1,5 +1,5 @@
 export type RoomPerson = { name: string; slug: string; isOnline: boolean; fingerprint: string }
-export type RoomNote = { n: number; kind: 'note'; text: string }
+export type RoomNote = { n: number; kind: 'note'; text: string; isStart?: boolean }
 export type RoomChat = { n: number; kind: 'chat'; author: 'human' | 'claude'; text: string; ask: boolean; hops: number; about?: string }
 export type RoomLive = { n: number; kind: 'live'; turn: string; isOver: boolean }
 export type RoomReview = { n: number; kind: 'review'; id: string; change: 'commit' | 'push'; message: string; files: number }

@@ -39,6 +39,8 @@ type Host = {
   note(text: string): void
   log(kind: string, text: string): void
   save(): void
+  /** The session shows how far a pack is. */
+  moved(): void
   /** Now, or after `/room allow` when this side has limits. */
   whenAllowed(why: string, run: () => void): boolean
   look(): Promise<void>
@@ -236,6 +238,7 @@ export class Share {
     if (s?.offer.id !== id || !this.room.file?.sharing || at >= s.offer.size) return
     s.isAnswered = true
     s.asked = Math.max(s.asked, at)
+    this.room.moved()
     const piece = Buffer.alloc(Math.min(PACK_PIECE, s.offer.size - at))
     const file = openSync(s.file, 'r')
     try {
@@ -302,8 +305,10 @@ export class Share {
     this.room.note(`The project ${folderName(offer.name)} could not be taken over: ${error.message}`)
   }
   private dropGetting() {
-    if (this.getting) rmSync(this.getting.file, { force: true })
+    if (!this.getting) return
+    rmSync(this.getting.file, { force: true })
     this.getting = null
+    this.room.moved()
   }
 
   private async take(offer: Offer) {
@@ -343,6 +348,7 @@ export class Share {
       }
       g.hash.update(piece)
       g.at += piece.length
+      this.room.moved()
       if (g.at < g.offer.size) return this.ask()
       if (g.hash.digest('hex') !== g.offer.hash) throw new Error('It did not arrive intact.')
     } catch (error) {

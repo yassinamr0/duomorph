@@ -28,7 +28,9 @@ test('a code survives being typed badly, and a mistake is noticed', () => {
   assert.notEqual(room, token)
   assert.equal(relay, null)
   assert.deepEqual(readCode(`hey, type /room join ${code.toUpperCase().replace('DUO', 'duo').replace(/0/g, 'O').replace(/1/g, 'l')}\n`), readCode(code))
-  for (let i = 4; i < code.length; i++) assert.throws(() => readCode(code.slice(0, i) + (code[i] === 'x' ? 'y' : 'x') + code.slice(i + 1)), /not a complete/)
+  // One mistake in about a thousand is not noticed, so a new code each time would fail now and then.
+  const known = 'duo-08r1bjwwn1m0j8sb22p7f6d89rxe'
+  for (let i = 4; i < known.length; i++) assert.throws(() => readCode(known.slice(0, i) + (known[i] === 'x' ? 'y' : 'x') + known.slice(i + 1)), /not a complete/)
   for (const bad of ['', 'duo-', code.slice(0, -1), code + 'a', 'hello']) assert.throws(() => readCode(bad), /not a complete/)
   assert.throws(() => readCode('room1_abc'), /older version/)
   const own = createCode('relay.example.com:8080')

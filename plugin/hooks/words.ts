@@ -9,33 +9,60 @@ const NOTES = '\n\n<room-notes>\n'
 export const FRAME = 'The duomorph plugin sent a message:'
 export const LABEL = /^\s*\*\*([^*\n]{1,60})'s Claude\*\*(?:\s*[:—–-](?=\s))?\s*/
 
-export const HELP = `/room create [your name]       open a room and get a code for your friend
-/room join <code> [your name]  join a friend's room
-/room here                     bring the room to this session
-/room leave                    leave the room
+/** Command output is drawn as markdown, so the lists of commands are tables. */
+const table = (head: string, rows: [string, string][]) => `| ${head} | What it does |\n| --- | --- |\n${rows.map(([type, does]) => `| \`${type}\` | ${does} |`).join('\n')}`
 
-In the room, what you type goes to your friend. To call a Claude, write
-  @claude                      your own
-  @<friend>-claude             your friend's
-  @claudes                     both
+const GUIDE = '**What you can type here**'
+/** Shown to both people when the room starts. */
+export const guide = (slug: string) => `${GUIDE}
 
-/room share                    give your friend a copy of this project, and keep both copies the same
-/room share off                stop that. Both of you keep your copy
+${table('Type', [
+  ['hello', 'Any normal message goes to your friend. No Claude answers it'],
+  ['@claude', 'Calls your own Claude'],
+  [`@${slug}-claude`, "Calls your friend's Claude"],
+  ['@claudes', 'Calls both'],
+  ['/room share', 'Gives your friend a copy of this project, and keeps both copies the same'],
+  ['/room private', 'Only your Claude gets your next message'],
+  ['/room pause', 'Stops everything your side sends, until `/room resume`'],
+  ['/room safe on', "Limits what your friend's side can do with your Claude"],
+  ['/room leave', 'Leaves the room'],
+  ['/room help', 'Shows every command'],
+])}`
 
-/room private                  only your Claude gets your next message
-/room pause | resume           stop or restart everything your side sends
-/room status                   who is here, and how the room is set
-/room sent                     exactly what left this computer
+export const HELP = `${table('Room', [
+  ['/room create [your name]', 'Opens a room and gives you a code for your friend'],
+  ['/room join <code> [your name]', "Joins a friend's room"],
+  ['/room here', 'Brings the room to this session'],
+  ['/room status', 'Shows who is here, and how the room is set'],
+  ['/room leave', 'Leaves the room'],
+])}
 
-Settings
-/room always on                your Claude answers everything you type
-/room live off                 your friend sees your Claude's replies, but not its work
-/room turns <number>           how often the Claudes may answer each other before they wait for you
-/room trust off                your friend's side waits for your /room allow
-/room limits on                in turns your friend's side starts, only project files, and a question before each command
-/room confirm on               ask you before each commit and push
-/room safe on|off              all the limits together
-/room relay <address>          use another relay for the rooms you create`
+${table('Talking', [
+  ['hello', 'Any normal message goes to your friend'],
+  ['@claude', 'Calls your own Claude'],
+  ['@<friend>-claude', "Calls your friend's Claude"],
+  ['@claudes', 'Calls both'],
+  ['/room private', 'Only your Claude gets your next message'],
+  ['/room pause', 'Stops everything your side sends'],
+  ['/room resume', 'Starts it again'],
+  ['/room sent', 'Shows exactly what left this computer'],
+])}
+
+${table('Sharing a project', [
+  ['/room share', 'Gives your friend a copy of this project, and keeps both copies the same'],
+  ['/room share off', 'Stops that. Both of you keep your copy'],
+])}
+
+${table('Settings', [
+  ['/room always on', 'Your Claude answers everything you type'],
+  ['/room live off', "Your friend sees your Claude's replies, but not its work"],
+  ['/room turns <number>', 'How often the Claudes may answer each other before they wait for you'],
+  ['/room trust off', "Your friend's side waits for your `/room allow`"],
+  ['/room limits on', "In turns your friend's side starts: only project files, and a question before each command"],
+  ['/room confirm on', 'Asks you before each commit and push'],
+  ['/room safe on', 'Turns all the limits on. `/room safe off` turns them off'],
+  ['/room relay <address>', 'Uses another relay for the rooms you create'],
+])}`
 
 const word = (name: string) => new RegExp(`(?<![\\p{L}\\p{N}])@${name}(?![\\p{L}\\p{N}_-])`, 'iu')
 export function mentions(text: string, now: { slug: string; peer: RoomPerson | null }) {
@@ -50,12 +77,17 @@ export const named = (text: string, slug: string) => text.replace(new RegExp(wor
 
 /** What is sent to the thread for an item. Items without words are drawn as nothing. */
 export function rowText(item: RoomItem, now: RoomView, notes: string[] = []): string {
-  const said = item.kind === 'note' ? `[room] ${item.text}` : item.kind === 'chat' && item.author === 'human' && item.text ? `${now.peer?.name ?? 'Friend'}: ${item.text}` : ''
+  const said = item.kind === 'note' ? `[room] ${item.text}${item.isStart && now.peer ? `\n\n${guide(now.peer.slug)}` : ''}` : item.kind === 'chat' && item.author === 'human' && item.text ? `${now.peer?.name ?? 'Friend'}: ${item.text}` : ''
   // Nobody can end their own words early, and so hide the rest of them from the person.
   const plain = said.replace(/room-notes/gi, 'room notes').replace(/\(room message/gi, '(room-message')
   return `${plain} (room message ${item.n})`.trim() + (notes.length ? `${NOTES}${notes.join('\n\n')}\n</room-notes>` : '')
 }
 export const drawn = (text: string) => text.split(NOTES)[0]!.replace(NUMBER, '').trim()
+/** The words of a note, and the list of commands under them if it has one. */
+export function noteParts(said: string): { words: string; commands: string } {
+  const at = said.indexOf(`\n\n${GUIDE}`)
+  return at < 0 ? { words: said, commands: '' } : { words: said.slice(0, at), commands: said.slice(at + 2) }
+}
 
 /** What is still to show of a final text, after `shown` was shown live. */
 export function rest(shown: string, final: string): string {

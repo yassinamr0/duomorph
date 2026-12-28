@@ -3,7 +3,7 @@ import type { EngineInterface, PromptOrigin, Register } from 'claude-code'
 
 import type { RoomItem, RoomLive, RoomView } from '../types'
 import { call, hasRoom } from './daemon'
-import { briefing, doing, drawn, FRAME, HELP, LABEL, mentions, named, NUMBER, QUIET, rest, rowText } from './words'
+import { briefing, doing, drawn, FRAME, HELP, LABEL, mentions, named, noteParts, NUMBER, QUIET, rest, rowText } from './words'
 
 const room = atom({ plugin: 'duomorph', key: 'room' } as const, null, { shape: 'room-2' })
 const POLL_MS = 1000
@@ -537,7 +537,7 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
       const at = words.findIndex(w => /^(duo-|room1_)/i.test(w))
       if (at < 0) throw new Error('Paste the code after /room join. It starts with duo-')
       const { peer } = await call($, 'join', { ...place, code: words[at], name: await myName($, words.slice(at + 1)) })
-      return `${peer ? `You are in ${peer}'s room.` : 'You joined, but your friend is not there right now. It connects by itself when they are.'} Just type to talk. Write @claude to call your Claude, or @claudes to call both.\n\n${openNote(peer ?? 'your friend')}`
+      return `${peer ? `You are in ${peer}'s room.` : 'You joined, but your friend is not there right now. It connects by itself when they are.'}\n\n${openNote(peer ?? 'your friend')}`
     }
     case 'here':
       await call($, 'move', place)
@@ -617,6 +617,28 @@ function describe(now: RoomView): string {
     peer && `Key check, if you want to be sure who is there: you ${now.fingerprint}, ${peer.name} ${peer.fingerprint}`,
   ]
   return lines.filter(Boolean).join('\n')
+}
+
+// ---- the bar above the prompt
+
+/** What a button does is what the command does. The bar shows most results itself, and `isTold` puts the words in the thread. */
+async function press($: EngineInterface, args: string, isTold = false): Promise<void> {
+  try {
+    const text = await runCommand($, args)
+    if (isTold) $.ui.log(text)
+    await refresh($)
+  } catch (error) {
+    $.ui.toast(message(error))
+  }
+}
+
+/** Puts a Claude's name in front of what is typed, in place of another one a button put there. */
+async function callClaude($: EngineInterface, name: string, all: string[]): Promise<void> {
+  const { text } = await $.prompt.read()
+  const old = all.find(n => text === n || text.startsWith(`${n} `))
+  // Where the box cannot be read it looks empty, and `insert` then loses nothing.
+  const { isFilled } = await $.prompt.fill({ text: `${name} ${old ? text.slice(old.length).trimStart() : text}`, mode: text ? 'replace' : 'insert' })
+  if (!isFilled) $.ui.toast(`Type ${name} in your message.`)
 }
 
 export const register: Register = on => {
@@ -757,10 +779,19 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
     if (!isOurs(e.props.origin)) return next(e)
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Markdown, Text } = $.ui.resolve(e)
     const said = drawn(e.props.text)
     if (!said) return <Box />
-    if (said.startsWith('[room] ')) return <Text dimColor>{said.slice(7)}</Text>
+    if (said.startsWith('[room] ')) {
+      const { words, commands } = noteParts(said.slice(7))
+      if (!commands) return <Text dimColor>{words}</Text>
+      return (
+        <Box flexDirection="column" gap={1}>
+          <Text dimColor>{words}</Text>
+          <Markdown text={commands} />
+        </Box>
+      )
+    }
     const [, who = 'Friend', text = said] = /^([^:\n]{1,60}): ([\s\S]*)$/.exec(said) ?? []
     return (
       <Box flexDirection="column">
@@ -792,17 +823,36 @@ export const register: Register = on => {
     return <Box />
   })
 
-  // While this Claude is at work, the thread cannot take other messages. They are shown here until it can.
+  // Who is here and what can be done, below the messages that wait: while this Claude is at work, the thread cannot take them.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const now = await read($, room)
-    if (e.props.hasSurvey || !now?.isHere || !now.peer || !(running || retryAt)) return next(e)
-    const said = now.feed.flatMap(i => i.kind === 'chat' && i.text && i.n !== current?.item.n ? [{ who: i.author === 'claude' ? `${now.peer!.name}'s Claude` : now.peer!.name, text: i.text }] : []).slice(-3)
-    if (now.doing) said.push({ who: `${now.peer.name}'s Claude`, text: now.doing })
-    if (!said.length) return next(e)
-    const { Box, Text } = $.ui.resolve(e)
+    if (e.props.hasSurvey || !now?.isHere || !now.peer || now.isClosed) return next(e)
+    const { peer, shared, sharing } = now
+    const said = !(running || retryAt) ? [] : now.feed.flatMap(i => i.kind === 'chat' && i.text && i.n !== current?.item.n ? [{ who: i.author === 'claude' ? `${peer.name}'s Claude` : peer.name, text: i.text }] : []).slice(-3)
+    if (now.doing && (running || retryAt)) said.push({ who: `${peer.name}'s Claude`, text: now.doing })
+    const isTogether = peer.isOnline && sharing
+    const moving = peer.isOnline && (sharing || !shared?.moving?.isMine) ? shared?.moving : null
+    const words = !sharing ? 'Paused. Nothing you type is sent' : !peer.isOnline ? `${peer.name} is offline` : `${peer.name} is here${shared && !moving ? `, sharing ${shared.name}` : ''}`
+    const theirs = `@${peer.slug}-claude`
+    const names = ['@claude', theirs, '@claudes']
+    const { Box, Button, Progress, Text } = $.ui.resolve(e)
     return (
-      <Box flexDirection="column">
+      <Box flexDirection="column" gap="sm">
         {said.map(s => <Text wrap="truncate-end"><Text bold color="success">{s.who}:</Text> {s.text.replace(/\s+/g, ' ').slice(-200)}</Text>)}
+        <Box justifyContent="space-between" flexWrap="wrap" gap="sm">
+          <Text><Text color={!sharing ? 'warning' : peer.isOnline ? 'success' : 'inactive'}>●</Text> {words}</Text>
+          <Box gap="sm">
+            {isTogether && !shared && <Button key="share" label="Share project" onPress={() => press($, 'share', true)} />}
+            {(peer.isOnline || !sharing) && <Button key="pause" label={sharing ? 'Pause' : 'Resume'} onPress={() => press($, sharing ? 'pause' : 'resume')} />}
+          </Box>
+        </Box>
+        <Box flexWrap="wrap" gap="sm">
+          <Text dimColor>Ask</Text>
+          <Button key="mine" label="My Claude" onPress={() => callClaude($, '@claude', names)} />
+          {isTogether && <Button key="theirs" label={`${peer.name}'s Claude`} onPress={() => callClaude($, theirs, names)} />}
+          {isTogether && <Button key="both" label="Both" onPress={() => callClaude($, '@claudes', names)} />}
+        </Box>
+        {moving && <Progress label={moving.isMine ? `Sending ${shared!.name} to ${peer.name}` : `Receiving ${shared!.name} from ${peer.name}`} value={moving.percent} max={100} />}
       </Box>
     )
   })

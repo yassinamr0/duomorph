@@ -1,6 +1,6 @@
 {
   "name": "@yassinamr0/duomorph",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Local daemon and CLI: a group chat for two people and their coding agents, with file claims and agreed commits.",
   "license": "MIT",
@@ -9,6 +9,6 @@
   "files": ["dist", "!dist/*.tsbuildinfo", "README.md", "LICENSE"],
   "publishConfig": { "access": "public" },
   "engines": { "node": ">=22.14" },
-  "dependencies": { "@yassinamr0/duomorph-protocol": "0.3.0" },
+  "dependencies": { "@yassinamr0/duomorph-protocol": "0.3.1" },
   "repository": { "type": "git", "url": "git+https://github.com/yassinamr0/duomorph.git", "directory": "packages/daemon" }
 }
