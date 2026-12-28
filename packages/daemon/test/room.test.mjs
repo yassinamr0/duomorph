@@ -33,14 +33,7 @@ test('a code opens the room for one friend only, and says why it does not', asyn
   const { b, code, dirs, host, guest, rooms, a } = await pair(t)
   const third = new Room(dirs.a + '-third')
   rooms.push(third)
-  // The two guests take the place on the relay from each other until the host has answered this one, which can take longer than the command waits.
-  const why = await third.join(b, 'C', code, 'Eve').then(async () => {
-    await until('it gives up', async () => (await third.view(b, 'C')).room.isClosed)
-    const text = await notes(async () => (await third.view(b, 'C')).room)
-    third.leave()
-    return text
-  }, error => error.message)
-  assert.match(why, /two people/)
+  await assert.rejects(third.join(b, 'C', code, 'Eve'), /two people/, 'the host answers before the real guest takes the place on the relay again')
   await until('the real guest is back', async () => (await host.view(a, 'A')).room.peer.name === 'Omar' && (await guest.view(b, 'B')).room.trouble === null)
   await assert.rejects(third.join(b, 'C', code.replace(/.@/, c => (c[0] === 'x' ? 'y@' : 'x@')), 'Eve'), /not a complete/)
   await assert.rejects(third.join(b, 'C', code.replace(/@.*/, '@127.0.0.1:9'), 'Eve'), /does not answer/)

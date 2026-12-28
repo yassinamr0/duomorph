@@ -6,7 +6,8 @@ import {
 const HANDSHAKE_MS = 10_000
 /** The relay answers these itself. They keep the connection open and notice when it has died. */
 const PING_MS = 30_000
-const FIRST_RETRY_MS = 500
+// The host is back first. A stranger with a used code then hears so from the host, before the real guest takes the place on the relay again.
+const FIRST_RETRY_MS = { host: 500, guest: 1500 }
 const LAST_RETRY_MS = 15_000
 
 /** Encryption does not depend on the relay, so one on this computer or this network may do without HTTPS. */
@@ -132,7 +133,7 @@ export function meet(identity: Identity, place: Place, events: LinkEvents): { cl
       ws.close()
       if (link) events.down(link)
       if (isClosed) return
-      const wait = Math.min(LAST_RETRY_MS, FIRST_RETRY_MS * 2 ** failures++)
+      const wait = Math.min(LAST_RETRY_MS, FIRST_RETRY_MS[place.role] * 2 ** failures++)
       retry = setTimeout(open, wait * (0.75 + Math.random() / 2))
     }
     const pinger = setInterval(() => {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Built by scripts/bundle.mjs from packages/daemon 0.4.0 (MIT). Do not edit.
+// Built by scripts/bundle.mjs from packages/daemon 0.4.1 (MIT). Do not edit.
 
 // packages/daemon/dist/cli.js
 import { execFileSync, spawn } from "node:child_process";
@@ -19,7 +19,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 var NAME = "duomorph";
-var VERSION = "0.4.0";
+var VERSION = "0.4.1";
 var RELAY = "duomorph-relay.yassincemal777.workers.dev";
 var dataDir = () => process.env.ROOM_DATA_DIR ?? path.join(homedir(), `.${NAME}`);
 function readJson(file) {
@@ -562,7 +562,7 @@ function repoPath(top, cwd, file) {
 // packages/daemon/dist/link.js
 var HANDSHAKE_MS = 1e4;
 var PING_MS = 3e4;
-var FIRST_RETRY_MS = 500;
+var FIRST_RETRY_MS = { host: 500, guest: 1500 };
 var LAST_RETRY_MS = 15e3;
 var isNearby = (host) => /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(host);
 var relayUrl = (relay, kind) => `${kind}${isNearby(relay) ? "" : "s"}://${relay}`;
@@ -669,7 +669,7 @@ function meet(identity, place, events) {
         events.down(link);
       if (isClosed)
         return;
-      const wait = Math.min(LAST_RETRY_MS, FIRST_RETRY_MS * 2 ** failures++);
+      const wait = Math.min(LAST_RETRY_MS, FIRST_RETRY_MS[place.role] * 2 ** failures++);
       retry = setTimeout(open, wait * (0.75 + Math.random() / 2));
     };
     const pinger = setInterval(() => {

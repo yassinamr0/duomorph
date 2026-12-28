@@ -658,7 +658,7 @@ test('names are offered after an @', async ($, on) => {
   const now = world(on, w)
   on('prompt.autocomplete', () => ({ suggestions: [{ text: '@file.ts' }] }))
   await begin($, now.clock)
-  const offered = async (token: string) => (await $.prompt.autocomplete({ text: token, cursor: token.length, token, start: 0 })).suggestions.map((s: any) => s.text)
+  const offered = async (token: string) => (await ($.prompt as any).autocomplete({ text: token, cursor: token.length, token, start: 0 })).suggestions.map((s: any) => s.text)
   expect(await offered('@')).toEqual(['@claude ', '@omar-claude ', '@claudes ', '@file.ts'])
   expect(await offered('@Om')).toEqual(['@omar-claude ', '@file.ts'])
   w.view = null

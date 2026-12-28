@@ -2,6 +2,10 @@
 
 All packages and the plugin share one version. This project follows [semantic versioning](https://semver.org).
 
+## 0.4.1 (early version, not on npm)
+
+- When someone tries a code that is already used, they hear so at once. Before, this could take a minute and cut the real friend off again and again.
+
 ## 0.4.0 (early version, not on npm)
 
 - Claude can commit while your friend is offline or has closed Claude Code. The other Claude reviews those commits when they are back, and then they go to the other copy. Pushes still need both Claudes.
