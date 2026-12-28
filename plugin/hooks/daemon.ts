@@ -6,7 +6,7 @@ let api: { port: number; token: string } | null = null
 let roomFile: string | null = null
 let isVerified = false
 
-const needsNode = (why: string) => new Error(`DuoMorph needs Node.js 22.14 or newer, and it could not be started on this computer (${why}). Get it from nodejs.org, install it, then close Claude Code and open it again.`)
+const needsNode = (why: string) => new Error(`DuoMorph needs Node.js 18 or newer, and it could not be started on this computer (${why}). Get it from nodejs.org, install it, then close Claude Code and open it again.`)
 
 /** Starts the daemon file this plugin ships with, after checking it is that exact file. */
 async function start($: EngineInterface, isRoomNeeded: boolean): Promise<boolean> {

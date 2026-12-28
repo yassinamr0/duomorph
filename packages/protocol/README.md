@@ -38,4 +38,4 @@ Messages from the other side are untrusted input. Never give them to a model as 
 
 It uses standard algorithms from Node.js, but nobody has audited it.
 
-Node.js 22.14 or newer. [MIT](LICENSE).
+Node.js 18 or newer. [MIT](LICENSE).

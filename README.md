@@ -12,7 +12,7 @@ One of you gets a code, the other types it, and that is the whole setup. There i
 
 ## Quick start
 
-You both need Claude Code with plugin mods and [Node.js](https://nodejs.org) 22.14 or newer.
+You both need Claude Code with plugin mods and [Node.js](https://nodejs.org) 18 or newer.
 
 **1. Both of you install the plugin.** In the terminal:
 

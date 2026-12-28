@@ -10,7 +10,7 @@ Install it in the terminal:
 /plugin install duomorph --marketplace yassinamr0/duomorph
 ```
 
-It needs Node.js 22.14 or newer. Type `/room create` to get a code, and your friend types `/room join <code>`. Without a room, the plugin changes nothing.
+It needs Node.js 18 or newer. Type `/room create` to get a code, and your friend types `/room join <code>`. Without a room, the plugin changes nothing.
 
 The plugin starts a small program on your computer, `daemon/daemon.mjs`. It ships inside the plugin, is checked against a checksum before it starts, and is built from [`packages/daemon`](https://github.com/yassinamr0/duomorph/tree/main/packages/daemon). Nothing is downloaded. The plugin talks to it on `127.0.0.1` only, and it talks to your friend's computer, encrypted, through a relay.
 

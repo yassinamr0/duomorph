@@ -2,6 +2,7 @@ import {
   guestAuth, guestHello, hostHello, hostRefusal, hostVerify, readMessage,
   type Channel, type Identity, type Message,
 } from '@yassinamr0/duomorph-protocol'
+import { Socket } from './socket.js'
 
 const HANDSHAKE_MS = 10_000
 /** The relay answers these itself. They keep the connection open and notice when it has died. */
@@ -116,7 +117,7 @@ export function meet(identity: Identity, place: Place, events: LinkEvents): { cl
   let drop = () => {}
 
   const open = () => {
-    const ws = new WebSocket(`${relayUrl(place.relay, 'ws')}/v2/${place.room}/${place.role}`)
+    const ws = new Socket(`${relayUrl(place.relay, 'ws')}/v2/${place.room}/${place.role}`)
     ws.binaryType = 'arraybuffer'
     const box = inbox()
     let link: Link | null = null
@@ -138,7 +139,7 @@ export function meet(identity: Identity, place: Place, events: LinkEvents): { cl
     }
     const pinger = setInterval(() => {
       if (Date.now() - heardAt > PING_MS * 2.5) finish()
-      else if (ws.readyState === WebSocket.OPEN) ws.send('ping')
+      else if (ws.readyState === Socket.OPEN) ws.send('ping')
     }, PING_MS)
     drop = finish
 
@@ -184,7 +185,7 @@ export function meet(identity: Identity, place: Place, events: LinkEvents): { cl
       else if (typeof data !== 'string') box.push(Buffer.from(data as ArrayBuffer))
     }
     ws.onerror = () => {
-      if (ws.readyState !== WebSocket.OPEN && Date.now() - heardAt < 60_000 && !link && !isDone) events.trouble('no relay')
+      if (ws.readyState !== Socket.OPEN && Date.now() - heardAt < 60_000 && !link && !isDone) events.trouble('no relay')
       finish()
     }
     ws.onclose = finish

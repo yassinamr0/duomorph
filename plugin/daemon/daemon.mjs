@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Built by scripts/bundle.mjs from packages/daemon 0.4.1 (MIT). Do not edit.
+// Built by scripts/bundle.mjs from packages/daemon 0.4.2 (MIT). Do not edit.
 
 // packages/daemon/dist/cli.js
 import { execFileSync, spawn } from "node:child_process";
@@ -9,7 +9,7 @@ import path7 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // packages/daemon/dist/api.js
-import { randomBytes as randomBytes2, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { randomBytes as randomBytes3, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 import { rmSync as rmSync3 } from "node:fs";
 import { createServer } from "node:http";
 import path6 from "node:path";
@@ -19,7 +19,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 var NAME = "duomorph";
-var VERSION = "0.4.1";
+var VERSION = "0.4.2";
 var RELAY = "duomorph-relay.yassincemal777.workers.dev";
 var dataDir = () => process.env.ROOM_DATA_DIR ?? path.join(homedir(), `.${NAME}`);
 function readJson(file) {
@@ -559,6 +559,144 @@ function repoPath(top, cwd, file) {
   return relative.split(path2.sep).join("/").normalize("NFC") || ".";
 }
 
+// packages/daemon/dist/socket.js
+import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+var TEXT = 1;
+var BINARY = 2;
+var CLOSE = 8;
+var PING = 9;
+var PONG = 10;
+var MAX_MESSAGE = 1 << 20;
+var CONNECT_MS = 1e4;
+var OwnSocket = class _OwnSocket {
+  static OPEN = 1;
+  binaryType = "arraybuffer";
+  readyState = 0;
+  onopen = null;
+  onmessage = null;
+  onerror = null;
+  onclose = null;
+  connection = null;
+  buffer = Buffer.alloc(0);
+  parts = [];
+  size = 0;
+  kind = 0;
+  cancel;
+  constructor(address) {
+    const url = new URL(address);
+    const key2 = randomBytes2(16).toString("base64");
+    const request = (url.protocol === "wss:" ? httpsRequest : httpRequest)({
+      host: url.hostname.replace(/^\[|\]$/g, ""),
+      port: url.port || void 0,
+      path: url.pathname,
+      agent: false,
+      timeout: CONNECT_MS,
+      headers: { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Key": key2, "Sec-WebSocket-Version": "13" }
+    });
+    this.cancel = () => request.destroy();
+    const fail = () => {
+      request.destroy();
+      this.fail();
+    };
+    request.on("error", fail).on("timeout", fail).on("response", fail);
+    request.on("upgrade", (response, connection, first) => {
+      connection.on("error", () => this.fail()).on("close", () => this.end());
+      const answer = createHash2("sha1").update(`${key2}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+      if (this.readyState !== 0 || response.headers["sec-websocket-accept"] !== answer)
+        return void connection.destroy();
+      connection.setTimeout(0);
+      connection.setNoDelay(true);
+      this.connection = connection;
+      this.readyState = _OwnSocket.OPEN;
+      this.onopen?.();
+      connection.on("data", (data) => this.read(data));
+      this.read(first);
+    });
+    request.end();
+  }
+  send(data) {
+    this.write(typeof data === "string" ? TEXT : BINARY, Buffer.from(data));
+  }
+  close() {
+    if (this.readyState > _OwnSocket.OPEN)
+      return;
+    this.write(CLOSE, Buffer.from([1e3 >> 8, 1e3 & 255]));
+    this.readyState = 2;
+    if (!this.connection)
+      return this.cancel();
+    this.connection.end();
+    const { connection } = this;
+    setTimeout(() => connection.destroy(), 2e3).unref();
+  }
+  write(opcode, data) {
+    if (this.readyState !== _OwnSocket.OPEN)
+      return;
+    const long = data.length > 65535 ? 8 : data.length > 125 ? 2 : 0;
+    const head = Buffer.alloc(2 + long);
+    head[0] = 128 | opcode;
+    head[1] = 128 | (long === 8 ? 127 : long === 2 ? 126 : data.length);
+    if (long === 8)
+      head.writeBigUInt64BE(BigInt(data.length), 2);
+    else if (long)
+      head.writeUInt16BE(data.length, 2);
+    const mask = randomBytes2(4);
+    const masked = Buffer.from(data);
+    for (let i = 0; i < masked.length; i++)
+      masked[i] ^= mask[i & 3];
+    this.connection.write(Buffer.concat([head, mask, masked]));
+  }
+  read(data) {
+    this.buffer = Buffer.concat([this.buffer, data]);
+    while (this.readyState === _OwnSocket.OPEN && this.buffer.length >= 2) {
+      const [first, second] = this.buffer;
+      const opcode = first & 15;
+      const short = second & 127;
+      const start = short === 126 ? 4 : short === 127 ? 10 : 2;
+      if (this.buffer.length < start)
+        return;
+      const length = short === 126 ? this.buffer.readUInt16BE(2) : short === 127 ? Number(this.buffer.readBigUInt64BE(2)) : short;
+      if (second & 128 || this.size + length > MAX_MESSAGE)
+        return this.fail();
+      if (this.buffer.length < start + length)
+        return;
+      const part = this.buffer.subarray(start, start + length);
+      this.buffer = this.buffer.subarray(start + length);
+      if (opcode === CLOSE)
+        this.close();
+      else if (opcode === PING)
+        this.write(PONG, part);
+      else if (opcode <= BINARY) {
+        if (opcode)
+          this.kind = opcode;
+        this.parts.push(part);
+        this.size += length;
+        if (!(first & 128))
+          continue;
+        const whole = new Uint8Array(Buffer.concat(this.parts));
+        this.parts = [];
+        this.size = 0;
+        this.onmessage?.({ data: this.kind === TEXT ? Buffer.from(whole).toString() : whole.buffer });
+      }
+    }
+  }
+  fail() {
+    if (this.readyState === 3)
+      return;
+    this.onerror?.();
+    this.connection?.destroy();
+    this.end();
+  }
+  end() {
+    if (this.readyState === 3)
+      return;
+    this.readyState = 3;
+    this.onclose?.();
+  }
+};
+var Socket = globalThis.WebSocket ?? OwnSocket;
+
 // packages/daemon/dist/link.js
 var HANDSHAKE_MS = 1e4;
 var PING_MS = 3e4;
@@ -650,7 +788,7 @@ function meet(identity, place, events) {
   let drop = () => {
   };
   const open = () => {
-    const ws = new WebSocket(`${relayUrl(place.relay, "ws")}/v2/${place.room}/${place.role}`);
+    const ws = new Socket(`${relayUrl(place.relay, "ws")}/v2/${place.room}/${place.role}`);
     ws.binaryType = "arraybuffer";
     const box = inbox();
     let link = null;
@@ -675,7 +813,7 @@ function meet(identity, place, events) {
     const pinger = setInterval(() => {
       if (Date.now() - heardAt > PING_MS * 2.5)
         finish();
-      else if (ws.readyState === WebSocket.OPEN)
+      else if (ws.readyState === Socket.OPEN)
         ws.send("ping");
     }, PING_MS);
     drop = finish;
@@ -725,7 +863,7 @@ function meet(identity, place, events) {
         box.push(Buffer.from(data));
     };
     ws.onerror = () => {
-      if (ws.readyState !== WebSocket.OPEN && Date.now() - heardAt < 6e4 && !link && !isDone)
+      if (ws.readyState !== Socket.OPEN && Date.now() - heardAt < 6e4 && !link && !isDone)
         events.trouble("no relay");
       finish();
     };
@@ -830,7 +968,7 @@ var Pictures = class {
 };
 
 // packages/daemon/dist/share.js
-import { createHash as createHash2, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
 import { appendFileSync, closeSync, existsSync as existsSync2, lstatSync, mkdirSync as mkdirSync3, openSync, readdirSync, readFileSync as readFileSync2, readSync, realpathSync as realpathSync2, rmSync, statSync, writeFileSync as writeFileSync3, writeSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import path4 from "node:path";
@@ -1086,7 +1224,7 @@ ${PRIVATE_LINES.join("\n")}
       rmSync(file, { force: true });
       throw new Error(tooBig(bytes));
     }
-    const hash2 = createHash2("sha256").update(isNews ? readFileSync2(file) : "").digest("hex");
+    const hash2 = createHash3("sha256").update(isNews ? readFileSync2(file) : "").digest("hex");
     if (this.shared !== s)
       return rmSync(file, { force: true });
     const offer = {
@@ -1216,7 +1354,7 @@ ${commits.join("\n")}`);
       return this.answer(offer.id, "part");
     mkdirSync3(this.folder, { recursive: true, mode: 448 });
     const file = path4.join(this.folder, `in-${randomUUID3()}`);
-    this.getting = { offer, top, file, at: 0, asked: 0, hash: createHash2("sha256") };
+    this.getting = { offer, top, file, at: 0, asked: 0, hash: createHash3("sha256") };
     if (!top)
       this.room.note(`${this.room.friend} is sending you the project ${folderName(offer.name)} (${size(offer.size)}).`);
     this.ask();
@@ -2738,7 +2876,7 @@ var routes = (room, stop) => ({
   stop
 });
 async function serveApi(room, dir, onStop) {
-  const token = randomBytes2(32).toString("base64url");
+  const token = randomBytes3(32).toString("base64url");
   const expected = Buffer.from(`Bearer ${token}`);
   let port = 0;
   let lastUsed = Date.now();
@@ -2830,13 +2968,10 @@ var isOlder = (a, b) => {
   const i = x.findIndex((n, at) => n !== y[at]);
   return i >= 0 && x[i] < y[i];
 };
-var isNodeNew = () => {
-  const [major, minor] = process.versions.node.split(".").map(Number);
-  return major > 22 || major === 22 && minor >= 14;
-};
+var isNodeNew = () => parseInt(process.versions.node) >= 18;
 async function up(dir) {
   if (!isNodeNew())
-    throw new Error(`DuoMorph needs Node.js 22.14 or newer, and this computer has ${process.versions.node}. Get the new one from nodejs.org, install it, then close Claude Code and open it again.`);
+    throw new Error(`DuoMorph needs Node.js 18 or newer, and this computer has ${process.versions.node}. Get the new one from nodejs.org, install it, then close Claude Code and open it again.`);
   const found = await running(dir);
   if (found?.version === VERSION)
     return found;
@@ -2891,7 +3026,7 @@ var myName = (words) => {
 };
 async function doctor(dir) {
   const lines2 = [];
-  lines2.push([isNodeNew(), `Node ${process.versions.node} (needs 22.14 or newer)`]);
+  lines2.push([isNodeNew(), `Node ${process.versions.node} (needs 18 or newer)`]);
   try {
     lines2.push([true, execFileSync("git", ["--version"], { windowsHide: true }).toString().trim()]);
   } catch {

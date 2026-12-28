@@ -1,6 +1,6 @@
 {
   "name": "@yassinamr0/duomorph-protocol",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "description": "Signed, encrypted messages and room codes for coding agents working together on two computers.",
   "license": "MIT",
@@ -8,6 +8,6 @@
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
   "files": ["dist", "!dist/*.tsbuildinfo", "README.md", "LICENSE"],
   "publishConfig": { "access": "public" },
-  "engines": { "node": ">=22.14" },
+  "engines": { "node": ">=18" },
   "repository": { "type": "git", "url": "git+https://github.com/yassinamr0/duomorph.git", "directory": "packages/protocol" }
 }

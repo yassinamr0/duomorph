@@ -16,4 +16,4 @@ npx @yassinamr0/duomorph stop             # stop the background program, keep th
 
 It keeps everything in `~/.duomorph` on your computer: your key, the open room, and a log of the chat and of all that was sent. It listens on `127.0.0.1` for the plugin. While a room is open it is connected to a relay, which passes encrypted messages between you and your friend and cannot read them. It sends no analytics and contacts no other server.
 
-Node.js 22.14 or newer. Git is needed only for claims and reviews. [MIT](LICENSE).
+Node.js 18 or newer. Git is needed only for claims and reviews. [MIT](LICENSE).

@@ -744,7 +744,7 @@ async function press($: EngineInterface, args: string, isTold = false): Promise<
 /** One message that has all a friend needs, also one who has never heard of this. */
 const invite = (code: string) => `Join my room in Claude Code.
 
-1. If you do not have DuoMorph yet: you need Node.js 22.14 or newer, from nodejs.org. Then run this in a terminal and restart Claude Code:
+1. If you do not have DuoMorph yet: you need Node.js 18 or newer, from nodejs.org. Then run this in a terminal and restart Claude Code:
 claude plugin install duomorph --marketplace yassinamr0/duomorph
 (Without a terminal, in the desktop app: press +, then Plugins, then Add marketplace, and enter yassinamr0/duomorph)
 

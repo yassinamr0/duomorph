@@ -9,7 +9,7 @@ const { version, license } = JSON.parse(read('packages/daemon/package.json'))
 
 const { outputFiles } = await build({
   entryPoints: ['packages/daemon/dist/cli.js'],
-  bundle: true, platform: 'node', format: 'esm', target: 'node22', write: false, legalComments: 'none', charset: 'utf8',
+  bundle: true, platform: 'node', format: 'esm', target: 'node18', write: false, legalComments: 'none', charset: 'utf8',
   absWorkingDir: new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1').replaceAll('%20', ' '),
 })
 const code = outputFiles[0].text.replace(/^#!.*\n/, '')

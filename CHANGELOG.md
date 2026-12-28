@@ -2,6 +2,10 @@
 
 All packages and the plugin share one version. This project follows [semantic versioning](https://semver.org).
 
+## 0.4.2 (early version, not on npm)
+
+- Node.js 18 or newer is enough. Before, it had to be 22.14 or newer.
+
 ## 0.4.1 (early version, not on npm)
 
 - When someone tries a code that is already used, they hear so at once. Before, this could take a minute and cut the real friend off again and again.

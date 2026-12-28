@@ -627,7 +627,7 @@ test('the invite is one message with everything in it', async ($, on) => {
 test('a missing Node.js is explained, and nothing else stops working', async ($, on) => {
   const w = world(on, { hasNoNode: true })
   await begin($, w.clock)
-  expect((await command($, 'create Yassin')).text).toMatch(/needs Node\.js 22\.14 or newer.*could not be started.*nodejs\.org/)
+  expect((await command($, 'create Yassin')).text).toMatch(/needs Node\.js 18 or newer.*could not be started.*nodejs\.org/)
   expect((await type($, 'hello')).drop).toBeUndefined()
   expect((await $.tool.call({ tool: 'Bash', command: 'git commit -m "x"' } as any)).deny).toBeUndefined()
 })

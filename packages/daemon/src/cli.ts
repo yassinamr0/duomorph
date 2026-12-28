@@ -38,14 +38,11 @@ const isOlder = (a: string, b: string) => {
   return i >= 0 && x[i]! < y[i]!
 }
 
-const isNodeNew = () => {
-  const [major, minor] = process.versions.node.split('.').map(Number) as [number, number]
-  return major > 22 || (major === 22 && minor >= 14)
-}
+const isNodeNew = () => parseInt(process.versions.node) >= 18
 
 /** Starts the background program from this very file when it is not running. Nothing is ever downloaded. */
 async function up(dir: string): Promise<ApiInfo> {
-  if (!isNodeNew()) throw new Error(`DuoMorph needs Node.js 22.14 or newer, and this computer has ${process.versions.node}. Get the new one from nodejs.org, install it, then close Claude Code and open it again.`)
+  if (!isNodeNew()) throw new Error(`DuoMorph needs Node.js 18 or newer, and this computer has ${process.versions.node}. Get the new one from nodejs.org, install it, then close Claude Code and open it again.`)
   const found = await running(dir)
   if (found?.version === VERSION) return found
   if (found) {
@@ -97,7 +94,7 @@ const myName = (words: string[]) => {
 
 async function doctor(dir: string) {
   const lines: [boolean, string][] = []
-  lines.push([isNodeNew(), `Node ${process.versions.node} (needs 22.14 or newer)`])
+  lines.push([isNodeNew(), `Node ${process.versions.node} (needs 18 or newer)`])
   try {
     lines.push([true, execFileSync('git', ['--version'], { windowsHide: true }).toString().trim()])
   } catch {

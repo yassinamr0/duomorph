@@ -31,6 +31,25 @@ jobs:
         shell: bash
       - run: npm test
 
+  # Building needs a newer Node.js. Using DuoMorph does not.
+  old-node:
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [18, 20]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: '${{ matrix.node }}' }
+      - run: node --test packages/daemon/test/daemon.test.mjs packages/daemon/test/room.test.mjs relay/test/own-socket.test.mjs
+
   plugin:
     runs-on: ubuntu-latest
     timeout-minutes: 10
