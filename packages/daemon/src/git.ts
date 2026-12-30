@@ -10,12 +10,19 @@ export const UNBORN = 'unborn'
 export const git = (cwd: string, ...args: string[]) => run(20_000, cwd, args)
 /** For what moves a whole project. */
 export const gitSlow = (cwd: string, ...args: string[]) => run(10 * 60_000, cwd, args)
-function run(timeout: number, cwd: string, args: string[]): Promise<Buffer> {
+type Extra = { env?: Record<string, string>; input?: string | Buffer; isFine?: (code: number) => boolean }
+/** With variables of its own, something to read, or an exit code that is an answer. */
+export const gitWith = (cwd: string, extra: Extra, ...args: string[]) => run(10 * 60_000, cwd, args, extra)
+function run(timeout: number, cwd: string, args: string[], { env: more, input, isFine }: Extra = {}): Promise<Buffer> {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_')))
   return new Promise((resolve, reject) => {
-    execFile('git', ['-C', cwd, ...args],
-      { encoding: 'buffer', maxBuffer: 32 << 20, windowsHide: true, timeout, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } },
-      (error, stdout, stderr) => error ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout))
+    const child = execFile('git', ['-C', cwd, ...args],
+      { encoding: 'buffer', maxBuffer: 64 << 20, windowsHide: true, timeout, env: { ...env, GIT_OPTIONAL_LOCKS: '0', ...more } },
+      (error, stdout, stderr) => error && !(typeof error.code === 'number' && isFine?.(error.code)) ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout))
+    if (input === undefined) return
+    // It may end before it has read everything. How it ended says enough.
+    child.stdin!.on('error', () => {})
+    child.stdin!.end(input)
   })
 }
 export const line = async (cwd: string, ...args: string[]) => (await git(cwd, ...args)).toString().trim()

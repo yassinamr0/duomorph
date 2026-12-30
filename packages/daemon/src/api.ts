@@ -41,6 +41,7 @@ const routes = (room: Room, stop: () => void): Record<string, (a: Args) => unkno
   shown: a => room.shown(Number(a.n)),
   live: a => room.live(text(a, 'turn'), Number(a.from) || 0, Number(a.ms) || 0),
   share: a => room.shareProject(text(a, 'cwd'), a.isOn !== false),
+  clash: a => room.clash(text(a, 'cwd'), text(a, 'file'), a.use === undefined ? undefined : oneOf(a, 'use', 'edited', 'theirs')),
   allow: () => ({ count: room.allow() }),
   sent: () => room.sentLog(),
   'review-text': a => room.reviewText(text(a, 'id')),

@@ -1,6 +1,6 @@
 {
   "name": "duomorph",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "A group chat for two people and both their Claudes, in your Claude Code thread. One code, no accounts, end-to-end encrypted.",
   "author": { "name": "yassinamr0" },
   "license": "MIT",

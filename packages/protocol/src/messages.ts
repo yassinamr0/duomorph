@@ -8,6 +8,11 @@ export const MAX_TEXT = 20_000
 /** A project or a picture travels in pieces of this size. In a message they stay under the megabyte a relay passes on. */
 export const PACK_PIECE = 512 * 1024
 
+/** A version of a file: the name git gives its contents, with `x` behind it for a program. Empty when the file is not there. */
+export type FileVersion = string
+/** `was`: what the change started from. `past`: what both sides agreed on before, newest last. */
+export type SyncFile = { path: string; is: FileVersion; size: number; seq?: number; was?: FileVersion; past?: FileVersion[] }
+
 export type Claim = { path: string; owner: string; ttlMs: number }
 
 export type Payloads = {
@@ -32,6 +37,22 @@ export type Payloads = {
   'pack.data': { id: string; at: number; data: string }
   /** `part`: what the pack builds on is missing here. `held`: the person has to allow it first. `off`: they do not want it. */
   'pack.result': { id: string; status: 'ok' | 'held' | 'part' | 'off' | 'no'; reason: string }
+  /**
+   * Live sync, from 0.5 on. The guest is ready, has everything of `id` up to number `seq`, and knows these commits.
+   * The host answers with `sync.start`, and with all that came after it. `base` is a commit to begin from when the two do not know each other's numbers.
+   */
+  'sync.open': { id: string; seq: number; heads: string[] }
+  'sync.start': { id: string; base?: string }
+  /** From the host: these versions are agreed. */
+  'sync.set': { id: string; files: SyncFile[] }
+  /** From the guest: may these be agreed? Each is answered with a `sync.set` for that file, or with `sync.no`. */
+  'sync.ask': { id: string; files: SyncFile[] }
+  /** `isClash` comes from the guest: both changed the same lines, and its side combines them. */
+  'sync.no': { id: string; path: string; reason: string; isClash?: boolean }
+  'sync.want': { oid: string; at: number }
+  'sync.data': { oid: string; at: number; data: string }
+  /** This side takes nothing until it opens or starts again. */
+  'sync.stop': Record<string, never>
   /** `chat`, `picture`, `propose` and `review` are sent again after a lost connection until this comes back. */
   ack: { id: string }
   'claim.request': { paths: string[] }
@@ -80,6 +101,11 @@ const result = object({ requestId: id, ok: bool, reason })
 const hash = text(64, 64)
 const piece = text(Math.ceil(PACK_PIECE * 4 / 3) + 8)
 const empty = object({})
+const version: Check = v => typeof v === 'string' && /^([0-9a-f]{40}|[0-9a-f]{64})x?$|^$/.test(v)
+const oid: Check = v => typeof v === 'string' && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v)
+const syncFiles = object({
+  id, files: listOf(object({ path: text(1024, 1), is: version, size: count, seq: maybe(count), was: maybe(version), past: maybe(listOf(version, 20)) }), 200),
+})
 
 const CHECKS: { [K in MessageType]: Check } = {
   chat: object({
@@ -95,6 +121,14 @@ const CHECKS: { [K in MessageType]: Check } = {
   'pack.want': object({ id, at: count }),
   'pack.data': object({ id, at: count, data: piece }),
   'pack.result': object({ id, status: oneOf('ok', 'held', 'part', 'off', 'no'), reason }),
+  'sync.open': object({ id: text(64), seq: count, heads: listOf(oid, 5) }),
+  'sync.start': object({ id, base: maybe(oid) }),
+  'sync.set': syncFiles,
+  'sync.ask': syncFiles,
+  'sync.no': object({ id, path: text(1024, 1), reason, isClash: maybe(bool) }),
+  'sync.want': object({ oid, at: count }),
+  'sync.data': object({ oid, at: count, data: piece }),
+  'sync.stop': empty,
   ack: object({ id }),
   'claim.request': object({ paths }),
   'claim.result': result,

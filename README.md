@@ -8,7 +8,7 @@ One of you gets a code, the other types it, and that is the whole setup. There i
 
 > **Only open a room with someone you trust completely.** Everything is on by default: your friend and their Claude can have your Claude do anything it can do on your computer, and they see what you type and what it does. `/room safe on` limits that.
 
-> **Status: 0.4, an early version.** Two people, one room. It is tested with two real Claudes on one computer, and not yet between two homes or on a Mac. Please report what goes wrong.
+> **Status: 0.5, an early version.** Two people, one room. It is tested with two real Claudes on one computer, and not yet between two homes or on a Mac. Please report what goes wrong.
 
 ## Quick start
 
@@ -63,7 +63,7 @@ Claude Code's own permission prompts still apply, and this plugin never answers 
 | --- | --- |
 | `/room` | Who is here, and how the room is set |
 | `/room here` | Bring the room to this session, for example after restarting Claude Code |
-| `/room share` | Give your friend a copy of this project, and keep both copies the same |
+| `/room share` | Give your friend a copy of this project, and keep both copies the same while you work |
 | `/room private` | Only your Claude gets your next message, and only you see its reply |
 | `/room pause` / `resume` | Stop or restart everything your side sends |
 | `/room sent` | Exactly what left your computer |
@@ -74,22 +74,29 @@ Each person can change **their own** side:
 | Command | What it changes |
 | --- | --- |
 | `/room always on` | Your Claude answers everything you type, not only `@claude` |
+| `/room sync off` | Only commits go to the other copy, and not every file that is saved |
 | `/room live off` | Your friend sees your Claude's replies, but not its work |
 | `/room turns 4` | How often the Claudes may answer each other before they wait for you |
 | `/room trust off` | When your friend's side calls your Claude, it waits for your `/room allow` |
 | `/room limits on` | Turns your friend's side starts can only use ordinary project files, and you are asked before each command |
 | `/room confirm on` | You are asked before each commit and push |
-| `/room safe on` | `live off`, `trust off`, `limits on` and `confirm on` together |
+| `/room safe on` | `sync off`, `live off`, `trust off`, `limits on` and `confirm on` together |
 
 ## Working on the same project
 
 You do not need a project for a room. To work on one together, open its folder and type `/room share`. If the folder is not a git project yet, it becomes one, with everything in it as the first commit except files that look private, such as `.env`. Your friend gets a full copy with its history, through the room: no GitHub, no account, nothing to clone.
 
 - **Where it goes.** Into the folder your friend's session is in, when that is empty. Otherwise into a new folder, and the room says which. If the session is inside another project, your friend opens the new folder and types `/room here` once.
-- **It stays the same on both sides.** Each commit both Claudes agree on goes to the other copy by itself. A commit you make by hand goes along with the next one, or when you type `/room share` again.
-- **Nothing you have not committed is overwritten.** If a new commit touches a file you are still changing, it waits until yours is committed or gone.
-- **When both of you changed the same lines,** the Claude of whoever opened the room combines them, and the other Claude reviews the result.
-- **Only commits go over,** of the branch you are on. Files git ignores, such as `.env`, stay with you, and so does anything not committed. Git LFS files and submodules are not included. The limit is 100 MB.
+- **It stays the same on both sides, live.** A file either of you saves shows up in the other copy within a second or two, without a commit. New and deleted files too. It uses nobody's Claude plan.
+- **You can both work in one file.** Changes in different places are combined by themselves. If you both change the same lines, nothing is overwritten: each keeps their own version, the chat says which file it is, and the Claude of whoever joined the room combines the two.
+- **While one of you is offline,** both can go on. The copies catch up when you are both back.
+- **Commits follow.** Each commit both Claudes agree on goes to the other copy by itself. A commit you make by hand goes along with the next one, or when you type `/room share` again.
+- **What stays with you:** files git ignores, files that look private, such as `.env`, and `node_modules`. Links, submodules, Git LFS files and files over 10 MB are not kept in step live. The first copy can be up to 100 MB.
+- **When it rests.** While one of you is on another branch, in the middle of a merge, paused, or has limits on. `/room status` says why. If a tool changes more than 1000 files at once, or a large part of the project disappears (more than 10 files and over half of it), nothing is sent and the room says what you can do.
+
+Undoing goes over as well. If your friend's side deletes a file or runs `git reset --hard`, your copy follows. Work of yours that was never committed is then kept in a folder the chat names. Use an editor that reloads files changed by others, as most do: one that saves an old text over a new one undoes your friend's lines. Live sync is new, so start with a project that has a backup.
+
+`/room sync off` on either side turns this off. Then only commits go over, and one that touches a file you are still changing waits until yours is committed or gone.
 
 `/room share off` stops it. Both of you keep your copy.
 
@@ -107,7 +114,7 @@ Only simple forms are accepted: `git commit -m "..."` and `git push <remote> <cu
 
 ## What leaves your computer
 
-- **To your friend:** what you type in the room and the pictures you paste there, your Claude's replies, what it does while it works (such as "Editing form.js"), and the changes it proposes. `/room sent` shows every word. With `/room share` also the commits of that project, whole, with everything that was ever committed on that branch. `/room sent` lists those.
+- **To your friend:** what you type in the room and the pictures you paste there, your Claude's replies, what it does while it works (such as "Editing form.js"), and the changes it proposes. `/room sent` shows every word. With `/room share` also the commits of that project, whole, with everything that was ever committed on that branch, and every file you save there. `/room sent` lists the names of those.
 - **Through the relay:** the same, encrypted. Two home computers cannot reach each other directly, so both connect to a small [relay](relay) that passes the messages on. It cannot read them, stores nothing and keeps no logs. It does see your addresses and when you talk. You can run your own.
 - **Not copied by itself:** other files and the output of commands. Keys that Claude Code recognises are masked in words, but not in pictures. But a reply can quote anything, and in an open room your friend can ask your Claude for any file it can read.
 - **To Anthropic:** as always with Claude Code, each Claude sends what it reads to Anthropic. That includes what your friend's side sends you.

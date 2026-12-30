@@ -15,6 +15,7 @@ So the code is as sensitive as a password to your computer. Anyone who takes ove
 - When your friend's side calls your Claude, it waits until you type `/room allow`. Your friend sees finished replies only.
 - In turns your friend's side starts, Claude can use only ordinary files of the project. Ignored files, `.env` files, common key files and files that run by themselves (`.claude/`, `.mcp.json`, `CLAUDE.md`, editor settings, git hooks) are off limits, and so are the web and other tools. Every command is shown to you first, in every permission mode.
 - You confirm each commit and push.
+- Live sync is off, so only commits go over.
 
 Turn it on **before** something goes wrong. It cannot undo what was already done.
 
@@ -31,6 +32,8 @@ Turn it on **before** something goes wrong. It cannot undo what was already done
 - **A friend you should not trust.** They see all you share. Their Claude approves changes, so a dishonest one could approve anything. With `/room confirm on`, you are the last check. While your friend is away, commits are made without a review, and it comes later.
 - **Code written for the other side.** In an open room, whoever controls your friend's side can change your project's code without you seeing it first, and that code runs when you run the project or its tests. Look at the changes before you do.
 - **A shared project brings its settings along.** `/room share` copies all that is committed, and in a new copy that can include `.claude/` settings, `CLAUDE.md` and `.mcp.json`, which Claude Code uses once you open the folder. Git hooks never come along, and the room runs none by itself. With `limits` on, a new copy waits for `/room allow` and gets a folder of its own.
+- **A key in a file you have just saved.** With live sync, files go over when they are saved. Nobody looks through them for keys first, as happens with commits. Files that git ignores and names that look private stay with you, so keep keys there, or use `/room sync off`.
+- **Files that arrive while you work.** Live sync writes what your friend's side saves straight into your copy, also settings such as `.claude/` and `package.json`. It runs only while neither side has limits on. It writes nothing outside the project, into `.git` or through links.
 - **Old secrets in a shared project.** Your friend gets the whole history of the branch, so also a key that was committed once and deleted later. `/room share` names committed files that look private, but only by their file names.
 - **What a picture shows.** Pictures you paste go to your friend as they are. Keys are masked in words only.
 - **Answers that say too much.** Your Claude's replies go to your friend. They can quote any file it was able to read.

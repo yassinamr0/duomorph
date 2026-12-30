@@ -12,6 +12,8 @@ const tip = cwd => existsSync(path.join(cwd, '.git/refs/heads/main')) ? read(cwd
 /** Both already have the project open, and share it. */
 async function shared(t) {
   const both = await pair(t, { isOpen: true, closedMs: 300 })
+  // These are about commits alone. live.test.mjs has both together.
+  for (const room of [both.host, both.guest]) room.setting('sync', false)
   await both.host.shareProject(both.a, true)
   await until('both share it', async () => (await both.look.b()).shared && (await both.look.a()).shared?.moving === null)
   return both

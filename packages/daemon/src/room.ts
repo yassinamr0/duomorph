@@ -15,6 +15,7 @@ import {
 import { isRelay, type Link, type LinkEvents, meet } from './link.js'
 import { Pictures } from './pictures.js'
 import { SENSITIVE, Share, size, type Shared } from './share.js'
+import { Sync } from './sync.js'
 
 const CODE_MS = 24 * 3600_000
 const JOIN_MS = 8000
@@ -32,8 +33,8 @@ const MAX_LIVE_PIECES = 5000
 const WINDOW = 4
 
 /** You join a room with someone you trust, so everything starts on. `safe` turns the limits on. */
-const OPEN = { trust: true, guard: false, confirm: false, live: true }
-const SAFE = { trust: false, guard: true, confirm: true, live: false }
+const OPEN = { trust: true, guard: false, confirm: false, live: true, sync: true }
+const SAFE = { trust: false, guard: true, confirm: true, live: false, sync: false }
 
 /** Commits made in a row while the friend was away. Their Claude looks at them when they are back. */
 type Made = { top: string; base: string; tip: string; commits: string[] }
@@ -63,6 +64,8 @@ export type RoomFile = {
   always: boolean
   /** Whether the friend sees what this Claude does while it works. */
   live: boolean
+  /** Whether files of the shared project go over while people work. Rooms from before 0.5 have no word on it, which means yes. */
+  sync?: boolean
   /** Whether the friend's side can start this Claude without `/room allow`. */
   trust: boolean
   /** Whether turns the friend's side starts are limited to project files, with a question before each command. */
@@ -80,7 +83,7 @@ export type RoomFile = {
   shared?: Shared | null
   isShareOff?: boolean
 }
-export const SWITCHES = ['sharing', 'always', 'live', 'trust', 'guard', 'confirm'] as const
+export const SWITCHES = ['sharing', 'always', 'live', 'trust', 'guard', 'confirm', 'sync'] as const
 export type SentLine = { at: number; kind: string; text: string }
 type Proposal = Payloads['propose'] & {
   id: string
@@ -98,6 +101,8 @@ type News =
   | { kind: 'review'; id: string; change: 'commit' | 'push'; message: string; files: number }
   /** Both sides changed the same places, and this Claude has to combine them. */
   | { kind: 'merge'; branch: string; files: string[] }
+  /** The same for work that is not committed, in live sync. */
+  | { kind: 'clash'; files: string[] }
 export type FeedItem = News & { n: number }
 type Live = { pieces: { part: 'doing' | 'text'; text: string }[]; final: string | null }
 /** `head` is set for a commit nobody has reviewed, because the friend is away. */
@@ -165,6 +170,7 @@ export class Room {
   private watchers = new Set<() => void>()
   private readonly clock: NodeJS.Timeout
   private readonly share: Share
+  private readonly sync: Sync
   private readonly pictures: Pictures
   /** Starts from the clock, so a restarted daemon never repeats a number the plugin has seen. */
   private rev = Date.now()
@@ -180,14 +186,38 @@ export class Room {
       this.file = null
       rmSync(this.roomFile, { force: true })
     }
+    this.sync = new Sync(() => path.join(dir, 'rooms', this.open.id.slice(0, 16)), this.syncHost())
     this.share = new Share(dir, this.shareHost(), home)
     this.pictures = new Pictures(() => path.join(dir, 'rooms', this.open.id.slice(0, 16), 'pictures'))
     this.clock = setInterval(() => {
       this.noticeClosed()
       this.noticeOpen()
       this.share.retry()
+      this.sync.tick()
     }, Math.min(5000, closedMs))
     this.clock.unref()
+  }
+
+  private syncHost(): ConstructorParameters<typeof Sync>[1] {
+    const room = this
+    return {
+      get role() { return room.file?.role ?? null },
+      get friend() { return room.friend },
+      get shared() { return room.file?.shared ?? null },
+      // What it brings can run by itself, such as settings of Claude Code, so it needs an open room.
+      get isWanted() {
+        const f = room.file
+        return f !== null && f.sync !== false && f.sharing && f.trust && !f.guard
+      },
+      get isLinked() { return room.link !== null && room.file !== null && !room.file.isClosed },
+      get cwd() { return room.open.cwd },
+      post: (type, payload) => room.post(type, payload),
+      note: text => room.file && room.note(text),
+      log: (kind, text) => room.logSent(kind, text),
+      moved: () => room.changed(),
+      settled: () => room.share.retry(),
+      clash: files => room.want({ kind: 'clash', files }, 'Your Claude has to combine them.'),
+    }
   }
 
   private shareHost(): ConstructorParameters<typeof Share>[1] {
@@ -195,6 +225,7 @@ export class Room {
     return {
       get file() { return room.file },
       get friend() { return room.friend },
+      get sync() { return room.sync },
       get isLinked() { return room.link !== null && room.file !== null && !room.file.isClosed },
       get isBusy() {
         const isRecent = (at = 0) => at > Date.now() - room.approvalMs
@@ -372,6 +403,7 @@ export class Room {
   }
   private forget() {
     this.stop()
+    if (this.file) this.sync.stop(true)
     this.file = null
     this.share.reset()
     this.lock = null
@@ -388,6 +420,7 @@ export class Room {
   }
   stop(): void {
     clearTimeout(this.lostTimer)
+    this.sync.stop()
     const place = this.place
     this.place = null
     this.link = null
@@ -418,6 +451,7 @@ export class Room {
       for (const mail of this.outbox.values()) mail.isPosted = false
       this.flow()
       this.shareState()
+      this.sync.linked()
       void this.tellProject().then(() => this.share.resume())
     },
     message: (link, message) => {
@@ -433,6 +467,7 @@ export class Room {
     down: link => {
       if (link !== this.link) return
       this.link = null
+      this.sync.linked()
       this.lostAt = Date.now()
       this.lostTimer = setTimeout(() => this.noticeAway(), this.blipMs)
       this.lostTimer.unref()
@@ -509,7 +544,9 @@ export class Room {
   }
   /** Written with every send that carries words or code: the exact text, never a summary. */
   private logSent(kind: string, text: string) {
-    this.sent = [...this.sent, { at: Date.now(), kind, text }].slice(-30)
+    // Live sync sends all the time, and would push everything else off this list.
+    const old = kind === 'live sync' && this.sent.at(-1)?.kind === kind ? this.sent.slice(0, -1) : this.sent
+    this.sent = [...old, { at: Date.now(), kind, text }].slice(-30)
     this.keep('sent', { kind, text })
   }
   private push(news: News) {
@@ -567,6 +604,7 @@ export class Room {
     this.open[name] = value
     this.save()
     if (name === 'sharing' && value) this.share.resume()
+    this.sync.poke(0)
   }
   setTurns(value: number) {
     if (!Number.isSafeInteger(value) || value < 0 || value > 1000) throw new Error('Give a number from 0 to 1000.')
@@ -576,6 +614,7 @@ export class Room {
   safe(value: boolean) {
     Object.assign(this.open, value ? SAFE : OPEN)
     this.save()
+    this.sync.poke(0)
   }
   private notPaused() {
     if (!this.open.sharing) throw new Error('The room is paused, so nothing was sent. The user can continue with /room resume.')
@@ -584,6 +623,7 @@ export class Room {
   private receive(message: Message) {
     const f = this.file!
     const peer = f.peer!
+    if (this.sync.receive(message.type, message.payload)) return
     switch (message.type) {
       case 'ack':
         this.outbox.delete(message.payload.id)
@@ -746,7 +786,18 @@ export class Room {
     if (!f.peer) throw new Error('Your friend has not joined yet. Share the project when they are here.')
     if (f.isClosed) throw new Error(`${this.friend} left the room.`)
     this.notPaused()
-    return { ...await this.share.begin(cwd), isOnline: this.link !== null }
+    return { ...await this.share.begin(cwd), isOnline: this.link !== null, isSyncOn: this.sync.isOn }
+  }
+
+  /** Without `use`, both versions of a file that live sync could not combine. */
+  async clash(cwd: string, file: string, use?: 'edited' | 'theirs') {
+    const top = this.open.shared?.top
+    // They are named from the top of the project, wherever the session is.
+    const name = top && (this.sync.view().clashes.includes(file) ? file : repoPath(top, cwd, file))
+    if (!name) throw new Error('That file is not in the shared project.')
+    if (!use) return { text: await this.sync.clashText(name) }
+    await this.sync.solve(name, use)
+    return {}
   }
 
   // ---- claims and the push lock: the host decides, the guest asks
@@ -795,6 +846,11 @@ export class Room {
     })
   }
 
+  /** With live sync the friend may be at work in the same file. Only what is staged is reviewed, and only that is committed. */
+  private async editedSince(top: string, files: string[]): Promise<string[]> {
+    return this.sync.isOn && this.open.shared ? [] : editedSinceStaged(top, files)
+  }
+
   async claim(cwd: string, files: string[], release: boolean): Promise<{ ok: boolean; reason: string }> {
     const repo = await this.needRoomRepo(cwd)
     const paths = files.map(f => {
@@ -822,7 +878,7 @@ export class Room {
     if (kind === 'commit') {
       change = await stagedChange(repo.top)
       if (change.files.length === 0) throw new Error('Nothing is staged. Stage the files first with git add.')
-      const edited = await editedSinceStaged(repo.top, change.files)
+      const edited = await this.editedSince(repo.top, change.files)
       if (edited.length) throw new Error(`Changed since they were staged: ${edited.join(', ')}. Stage them again first.`)
     } else {
       if (!await hasRemote(repo.top, remote)) throw new Error(`There is no remote called ${remote}.`)
@@ -903,7 +959,7 @@ export class Room {
       if (change.files.length === 0) return deny('Nothing is staged. Stage the files first with git add.')
       const blocked = this.claimedByPeer(change.files)
       if (blocked) return deny(blocked)
-      const edited = await editedSinceStaged(top, change.files)
+      const edited = await this.editedSince(top, change.files)
       if (edited.length) return deny(`Changed since they were staged: ${edited.join(', ')}. Stage them and call propose_commit again.`)
       const p = this.approvalFor('commit', change)
       if (!p && !this.isFriendThere) {
@@ -1118,7 +1174,7 @@ export class Room {
         isHere, name: f.name, slug: slugOf(f.name), isClosed: f.isClosed, code: f.role === 'host' && !f.peer ? f.code : null,
         peer: f.peer && { name: f.peer.name, slug: slugOf(f.peer.name), isOnline: this.isOnline, isAway: f.peer.isAway === true, hasPictures: f.peer.version !== undefined, fingerprint: fingerprint(f.peer.key) },
         fingerprint: fingerprint(this.me), trouble: this.link ? null : this.trouble?.kind ?? null,
-        repo: f.repo?.top ?? null, isSameProject: this.isSameProject, shared: this.share.view(),
+        repo: f.repo?.top ?? null, isSameProject: this.isSameProject, shared: this.share.view(), sync: f.shared ? { isOn: this.sync.isOn, ...this.sync.view() } : null,
         sharing: f.sharing, always: f.always, live: f.live, trust: f.trust, guard: f.guard, confirm: f.confirm, turns: f.turns,
         claims: this.claims.map(c => ({ path: c.path, isMine: c.owner === this.me, minutesLeft: Math.ceil((c.expiresAt - now) / 60_000) })),
         pushing: this.lock && this.lock.expiresAt > now ? this.label(this.lock.owner) : null,

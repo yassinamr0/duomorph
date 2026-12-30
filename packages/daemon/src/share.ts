@@ -4,23 +4,26 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { cleanText, PACK_PIECE, type MessageType, type Payloads } from '@yassinamr0/duomorph-protocol'
 import {
-  branchOf, change, commitAt, EMPTY_TREE, exists, findRepo, git, gitSlow, headOf, isAncestor, line, lines, list, mergeOf, parentsOf, projectIds, UNBORN, type Repo,
+  branchOf, change, commitAt, EMPTY_TREE, exists, findRepo, git, gitSlow, gitWith, headOf, isAncestor, line, lines, list, mergeOf, parentsOf, projectIds, UNBORN, type Repo,
 } from './git.js'
 import type { RoomFile } from './room.js'
+import { isAgain, isSynced, Staged, type Sync } from './sync.js'
 
 const MAX_PACK = 100 << 20
 /** Pieces on their way at one time. The relay holds them in memory, so it must not be many. */
 const WINDOW = 4
 const PATIENCE_MS = 20_000
+/** With live sync, files a commit needs are often a moment behind it. */
+const LAG_MS = 15_000
 /** Folders that hold everything of someone, and are no project. */
 const PERSONAL = /^(desktop|documents|downloads|pictures|music|movies|videos|public|library|appdata|onedrive.*|icloud.*|dropbox|google drive)$/i
 const PRIVATE_LINES = ['.env', '.env.*', '!.env.example', '!.env.sample', '!.env.template', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore']
 const MADE_AGAIN = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.DS_Store', 'Thumbs.db']
-const PRIVATE = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|jks|keystore))$/i
+export const PRIVATE = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|jks|keystore))$/i
 /** Names that may hold a secret. Wider, so also with some that do not. */
 export const SENSITIVE = /(^|\/)(\.env[^/]*|\.git|\.ssh|\.aws|\.npmrc|\.netrc|\.pypirc|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential|password|token)[^/]*)(\/|$)/i
 /** What the room does by itself in someone's project runs none of its hooks, asks for no signature and hides no changes away. */
-const QUIETLY = ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-c', 'merge.autoStash=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']
+export const QUIETLY = ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-c', 'merge.autoStash=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']
 
 /** The project both sides keep the same. */
 export type Shared = {
@@ -41,6 +44,7 @@ type Host = {
   readonly isLinked: boolean
   /** A commit or its review is under way, and moving HEAD now would spoil it. */
   readonly isBusy: boolean
+  readonly sync: Sync
   post<T extends MessageType>(type: T, payload: Payloads[T]): unknown
   note(text: string): void
   log(kind: string, text: string): void
@@ -56,7 +60,7 @@ type Host = {
 const samePlace = (a: string, b: string) => path.relative(a, b) === ''
 export const size = (bytes: number) => bytes < 1 << 20 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1 << 20)).toFixed(1)} MB`
 const few = (names: string[]) => names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ')
-const refOf = (branch: string) => `refs/remotes/duomorph/${branch}`
+export const refOf = (branch: string) => `refs/remotes/duomorph/${branch}`
 
 /** A name for a folder, from the other side: no path, nothing hidden, and nothing Windows keeps for itself. */
 export function folderName(name: string): string {
@@ -78,6 +82,7 @@ export class Share {
   private waiting: string | null = null
   private told = ''
   private isRetrying = false
+  private lag = { of: '', since: 0 }
   private held = new Set<string>()
   private line: Promise<unknown> = Promise.resolve()
 
@@ -192,6 +197,7 @@ export class Share {
     this.room.save()
     const [status, files] = [await list(top, 'status', '--porcelain', '-z'), await list(top, 'ls-files', '-z')]
     void this.send()
+    this.room.sync.poke(0)
     return { name, branch, bytes, changed: status.length, secrets: files.filter(p => PRIVATE.test(p) || (made > 0 && SENSITIVE.test(p) && !/\.env\.(example|sample|template)$/i.test(p))), made }
   }
   /** This side stops giving and taking. Both copies stay as they are. */
@@ -216,6 +222,7 @@ export class Share {
     s.isDue = true
     this.isMore = true
     this.room.save()
+    this.room.sync.poke()
     void this.send()
   }
 
@@ -474,6 +481,7 @@ export class Share {
     this.room.save()
     this.answer(offer.id, 'ok')
     await this.apply(isMade || !isSame)
+    this.room.sync.poke(0)
     await this.room.look()
   }
   private async fetch(top: string, pack: string, offer: Offer) {
@@ -549,6 +557,7 @@ export class Share {
       if (s.theirs !== mine) this.due()
       return this.wait('')
     }
+    if (this.room.sync.isOn && mine !== UNBORN) return this.applyLive(mine, theirs, isBehind, isFirst)
     const incoming = mine === UNBORN ? await list(top, 'ls-tree', '-r', '--name-only', '-z', theirs) : await list(top, 'diff', '--name-only', '--no-renames', '-z', `${mine}...${theirs}`)
     const inWay = await this.unsaved(top, mine, theirs, incoming)
     if (inWay.length) {
@@ -560,16 +569,7 @@ export class Share {
       } catch (error) {
         return this.wait(`New commits from ${friend}'s side wait: ${(error as Error).message.split('\n')[0]}`, theirs)
       }
-      const news = mine === UNBORN ? [] : await lines(top, 'log', '--no-merges', '--format=%s', `${mine}..${theirs}`)
-      this.waiting = null
-      if (isFirst) {
-        // The session may have reached its folder through a link, as with /tmp on a Mac.
-        const from = path.relative(existsSync(f.cwd) ? realpathSync.native(f.cwd) : f.cwd, top)
-        const isHere = from === ''
-        const isInside = !from.startsWith('..') && !path.isAbsolute(from)
-        this.room.note(`The project ${name} is ${isHere ? 'in this folder' : `in ${top}`} now.${isHere || isInside ? '' : ' To work on it, open that folder in Claude Code and type /room here.'} Commits both Claudes agree on go to the other copy by themselves.`)
-      } else if (news.length) this.room.note(`Your copy has ${news.length === 1 ? `"${cleanText(news[0]!).slice(0, 100)}"` : `${news.length} new commits`} from ${friend}'s side now.`)
-      return this.room.save()
+      return this.applied(mine, theirs, isFirst)
     }
 
     if ((await list(top, 'diff', '--cached', '--name-only', '-z')).length) return this.wait(`New commits from ${friend}'s side wait until what is staged here is committed.`, `${theirs} staged`)
@@ -590,6 +590,69 @@ export class Share {
     this.waiting = null
     this.room.note(`You and ${friend} both had new commits. They did not touch the same places, so they are combined now.`)
     this.due()
+  }
+
+  /** The commits from the other side are in. */
+  private async applied(mine: string, theirs: string, isFirst: boolean) {
+    const f = this.room.file!
+    const { friend } = this.room
+    const { name, top } = this.shared!
+    const news = mine === UNBORN ? [] : await lines(top, 'log', '--no-merges', '--format=%s', `${mine}..${theirs}`)
+    this.waiting = null
+    if (isFirst) {
+      // The session may have reached its folder through a link, as with /tmp on a Mac.
+      const from = path.relative(existsSync(f.cwd) ? realpathSync.native(f.cwd) : f.cwd, top)
+      const isHere = from === ''
+      const isInside = !from.startsWith('..') && !path.isAbsolute(from)
+      this.room.note(`The project ${name} is ${isHere ? 'in this folder' : `in ${top}`} now.${isHere || isInside ? '' : ' To work on it, open that folder in Claude Code and type /room here.'} Commits both Claudes agree on go to the other copy by themselves.`)
+    } else if (news.length) this.room.note(`Your copy has ${news.length === 1 ? `"${cleanText(news[0]!).slice(0, 100)}"` : `${news.length} new commits`} from ${friend}'s side now.`)
+    this.room.save()
+  }
+
+  /**
+   * With live sync the files are changed most of the time, and mostly have what the commits bring already.
+   * So the branch moves under them, and a file that holds something else holds the commits up.
+   */
+  private async applyLive(mine: string, theirs: string, isBehind: boolean, isFirst: boolean) {
+    const f = this.room.file!
+    const { friend, sync } = this.room
+    const { top, branch } = this.shared!
+    let to = theirs
+    let clashes: string[] = []
+    if (!isBehind) {
+      // An older git cannot merge without touching files.
+      const [tree, ...files] = (await gitWith(top, { isFine: code => code === 1 }, 'merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', mine, theirs).catch(() => '')).toString().split('\0').filter(Boolean)
+      clashes = files
+      if (!tree || clashes.some(p => !isSynced(p))) {
+        const isNew = this.told !== `${mine} ${theirs}`
+        this.wait(`You and ${friend} changed the same places${files.length ? ` in ${few(files)}` : ''}, so your Claude has to combine the two versions.`, `${mine} ${theirs}`)
+        if (isNew) this.room.combine(branch, files)
+        return
+      }
+      // Live sync has combined these files already, or is about to.
+      if (clashes.length && !sync.isInStep(clashes)) return this.hold(`${mine} ${theirs}`, `New commits from ${friend}'s side wait until both sides have the same version of ${few(clashes)}.`)
+      const who = await line(top, 'config', 'user.email').catch(() => '') ? [] : ['-c', `user.name=${f.name}`, '-c', 'user.email=friend@duomorph.invalid']
+      to = await line(top, ...QUIETLY, ...who, 'commit-tree', clashes.length ? await sync.treeWith(top, tree, clashes) : tree, '-p', mine, '-p', theirs, '-m', `Combine the work of ${f.name} and ${friend}`)
+    }
+    try {
+      const inWay = await sync.adopt(top, mine, to, files => files.length ? this.unsaved(top, mine, to, files) : Promise.resolve([]), isBehind)
+      if (inWay?.length) return this.hold(`${mine} ${theirs}`, `New commits from ${friend}'s side wait, because ${few(inWay)} ${inWay.length === 1 ? 'is' : 'are'} different here and not committed. They come in by themselves once those are committed, combined or gone.`)
+    } catch (error) {
+      if (isAgain(error)) return this.wait('')
+      if (error instanceof Staged) return this.hold(`${mine} ${theirs}`, `New commits from ${friend}'s side wait until what is staged here is committed.`)
+      throw error
+    }
+    if (isBehind) return this.applied(mine, theirs, isFirst)
+    // With files taken as they are now, no Claude has seen exactly this commit. A push asks for that.
+    if (!clashes.length) f.approvedCommits.push(to)
+    this.waiting = null
+    this.room.note(`You and ${friend} both had new commits. They are combined now${clashes.length ? `, with ${few(clashes)} as ${clashes.length === 1 ? 'it is' : 'they are'} in both copies` : ''}.`)
+    this.due()
+  }
+  /** Says so only when it lasts. */
+  private hold(of: string, words: string) {
+    if (this.lag.of !== of) this.lag = { of, since: Date.now() }
+    this.wait(Date.now() - this.lag.since < LAG_MS ? '' : words, `${of} ${words}`)
   }
 
   /** Files that would be overwritten and are not safe in a commit. Git itself would not mind the ones it was told to ignore. */

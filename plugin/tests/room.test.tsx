@@ -9,7 +9,7 @@ const REPO = '/work/repo'
 const QUIET = '(no Claude was called)'
 const VIEW: RoomView = {
   isHere: true, name: 'Yassin', slug: 'yassin', isClosed: false, code: null, peer: { name: 'Omar', slug: 'omar', isOnline: true, isAway: false, hasPictures: true, fingerprint: 'aa' }, fingerprint: 'bb', trouble: null,
-  repo: REPO, isSameProject: true, shared: null, sharing: true, always: false, live: true, trust: true, guard: false, confirm: false, turns: 10, claims: [], pushing: null, held: 0, toReview: false, feed: [], doing: '',
+  repo: REPO, isSameProject: true, shared: null, sync: null, sharing: true, always: false, live: true, trust: true, guard: false, confirm: false, turns: 10, claims: [], pushing: null, held: 0, toReview: false, feed: [], doing: '',
 }
 const said = (n: number, text: string, more: Partial<Extract<RoomItem, { kind: 'chat' }>> = {}): RoomItem => ({ n, kind: 'chat', author: 'human', text, ask: false, hops: 0, ...more })
 
@@ -498,6 +498,44 @@ test('a Claude is told where the shared project is, and is started when both cha
   const got = await next($, w)
   expect(got?.row).toMatch(/shop, branch main\. Here it is in \/home\/duomorph\/shop[\s\S]*cd as a command of its own[\s\S]*in app\.js[\s\S]*git merge duomorph\/main[\s\S]*propose_commit/)
   expect(w.s.asked).toBe(1)
+})
+
+const SYNCED = { isOn: true, isLive: true, why: '', clashes: [] as string[] }
+test('live sync is explained, can be turned off, and says why it rests', async ($, on) => {
+  const w: World = { view: { shared: SHARED, sync: SYNCED }, answers: { share: () => ({ name: 'shop', branch: 'main', isOnline: true, isSyncOn: true, changed: 2, secrets: [], made: 0 }) } }
+  const { clock, named: calls } = world(on, w)
+  await begin($, clock)
+  const run = async (args: string) => (await command($, args)).text
+  const shared = await run('share')
+  expect(shared).toMatch(/within seconds, also before they are committed[\s\S]*\/room sync off/)
+  expect(shared).not.toMatch(/Not included/)
+  expect(await run('sync off')).toMatch(/Only commits go/)
+  expect(calls('set')[0]?.args).toEqual({ name: 'sync', value: false })
+  expect(await run('status')).toMatch(/Live sync: on\./)
+  expect((await bar($)).words).toMatch(/Omar is here, sharing shop live/)
+  for (const [view, words] of [
+    [{ sync: { ...SYNCED, isLive: false, why: 'this copy is not on the branch main' } }, /rests, because this copy is not on the branch main/],
+    [{ sync: { ...SYNCED, isLive: false } }, /starts when you are both here/],
+    [{ sync: { ...SYNCED, isOn: false, isLive: false } }, /off, so only commits go over/],
+    [{ sync: { ...SYNCED, isOn: false, isLive: false }, guard: true }, /rests while the room is paused or your limits are on/],
+    [{ sync: { ...SYNCED, clashes: ['app.js'] } }, /changed the same lines in app\.js/],
+  ] as const) {
+    w.view = { shared: SHARED, ...view } as Partial<RoomView>
+    expect(await run('status')).toMatch(words)
+  }
+})
+
+test('a Claude is started when both changed the same lines, sees both versions and says when they are combined', async ($, on) => {
+  const clash: RoomItem = { n: 3, kind: 'clash', files: ['src/app.js'] }
+  const w = world(on, { view: { shared: SHARED, sync: { ...SYNCED, clashes: ['src/app.js'] }, feed: [clash] }, answers: { clash: ({ use }) => use ? {} : { text: 'left or right' } } })
+  await begin($, w.clock)
+  const got = await next($, w)
+  expect(got?.row).toMatch(/unfinished work of Omar's side[\s\S]*git stash[\s\S]*in src\/app\.js[\s\S]*combine_file/)
+  expect(w.s.asked).toBe(1)
+  const use = async (args: object) => ((await $.tool.run({ tool: 'mcp__duomorph__combine_file', ...args } as any)) as any).result
+  expect(await use({ file: 'src/app.js' })).toMatch(/left or right/)
+  expect(await use({ file: 'src/app.js', use: 'edited' })).toMatch(/Done/)
+  expect(w.named('clash').map(c => c.args)).toEqual([{ cwd: REPO, file: 'src/app.js' }, { cwd: REPO, file: 'src/app.js', use: 'edited' }])
 })
 
 test('a room starts with one line to send, and commands say what they did', async ($, on) => {

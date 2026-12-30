@@ -15,7 +15,7 @@ npm ci --ignore-scripts
 npm test
 ```
 
-`npm test` builds everything and plays two people with two clones on your computer. It takes about a minute and needs no Claude account.
+`npm test` builds everything and plays two people with two clones on your computer. It takes a few minutes and needs no Claude account.
 
 If you change the plugin, also run `npm run test:plugin`. It needs Claude Code installed, but no login.
 

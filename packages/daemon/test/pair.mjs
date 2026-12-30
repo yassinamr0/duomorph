@@ -3,20 +3,18 @@ import { execFile } from 'node:child_process'
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { cp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { after } from 'node:test'
 import { promisify } from 'node:util'
 import { createRelay } from '../../../relay/server.mjs'
+import { clear } from './clear.mjs'
 
 const relay = createRelay().listen(0, '127.0.0.1')
 await new Promise(resolve => relay.once('listening', resolve))
 after(() => (relay.close(), relay.closeAllConnections()))
 process.env.ROOM_RELAY = `127.0.0.1:${relay.address().port}`
+export { clear }
 export const { Room } = await import('../dist/room.js')
-
-/** Windows keeps a folder while git still runs in it. This waits without holding up the room that is finishing. */
-export const clear = root => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
 
 const run = promisify(execFile)
 export const git = async (cwd, ...args) => (await run('git', ['-C', cwd, ...args])).stdout.trim()

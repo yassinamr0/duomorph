@@ -1,25 +1,25 @@
 #!/usr/bin/env node
-// Built by scripts/bundle.mjs from packages/daemon 0.4.2 (MIT). Do not edit.
+// Built by scripts/bundle.mjs from packages/daemon 0.5.0 (MIT). Do not edit.
 
 // packages/daemon/dist/cli.js
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync as existsSync3 } from "node:fs";
+import { existsSync as existsSync4 } from "node:fs";
 import { homedir as homedir3, userInfo as userInfo2 } from "node:os";
-import path7 from "node:path";
+import path8 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // packages/daemon/dist/api.js
 import { randomBytes as randomBytes3, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
-import { rmSync as rmSync3 } from "node:fs";
+import { rmSync as rmSync4 } from "node:fs";
 import { createServer } from "node:http";
-import path6 from "node:path";
+import path7 from "node:path";
 
 // packages/daemon/dist/config.js
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 var NAME = "duomorph";
-var VERSION = "0.4.2";
+var VERSION = "0.5.0";
 var RELAY = "duomorph-relay.yassincemal777.workers.dev";
 var dataDir = () => process.env.ROOM_DATA_DIR ?? path.join(homedir(), `.${NAME}`);
 function readJson(file) {
@@ -41,10 +41,10 @@ function writeJson(file, value) {
 }
 
 // packages/daemon/dist/room.js
-import { randomUUID as randomUUID4 } from "node:crypto";
-import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync4, rmSync as rmSync2 } from "node:fs";
+import { randomUUID as randomUUID5 } from "node:crypto";
+import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync5, rmSync as rmSync3 } from "node:fs";
 import { userInfo } from "node:os";
-import path5 from "node:path";
+import path6 from "node:path";
 
 // packages/protocol/dist/crypto.js
 import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, sign as edSign, timingSafeEqual, verify as edVerify } from "node:crypto";
@@ -181,6 +181,12 @@ var result = object({ requestId: id, ok: bool, reason });
 var hash = text(64, 64);
 var piece = text(Math.ceil(PACK_PIECE * 4 / 3) + 8);
 var empty = object({});
+var version = (v) => typeof v === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})x?$|^$/.test(v);
+var oid = (v) => typeof v === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v);
+var syncFiles = object({
+  id,
+  files: listOf(object({ path: text(1024, 1), is: version, size: count, seq: maybe(count), was: maybe(version), past: maybe(listOf(version, 20)) }), 200)
+});
 var CHECKS = {
   chat: object({
     author: oneOf("human", "claude"),
@@ -207,6 +213,14 @@ var CHECKS = {
   "pack.want": object({ id, at: count }),
   "pack.data": object({ id, at: count, data: piece }),
   "pack.result": object({ id, status: oneOf("ok", "held", "part", "off", "no"), reason }),
+  "sync.open": object({ id: text(64), seq: count, heads: listOf(oid, 5) }),
+  "sync.start": object({ id, base: maybe(oid) }),
+  "sync.set": syncFiles,
+  "sync.ask": syncFiles,
+  "sync.no": object({ id, path: text(1024, 1), reason, isClash: maybe(bool) }),
+  "sync.want": object({ oid, at: count }),
+  "sync.data": object({ oid, at: count, data: piece }),
+  "sync.stop": empty,
   ack: object({ id }),
   "claim.request": object({ paths }),
   "claim.result": result,
@@ -446,10 +460,16 @@ var EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 var UNBORN = "unborn";
 var git = (cwd, ...args) => run(2e4, cwd, args);
 var gitSlow = (cwd, ...args) => run(10 * 6e4, cwd, args);
-function run(timeout, cwd, args) {
+var gitWith = (cwd, extra, ...args) => run(10 * 6e4, cwd, args, extra);
+function run(timeout, cwd, args, { env: more, input, isFine } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("GIT_")));
   return new Promise((resolve, reject) => {
-    execFile("git", ["-C", cwd, ...args], { encoding: "buffer", maxBuffer: 32 << 20, windowsHide: true, timeout, env: { ...env, GIT_OPTIONAL_LOCKS: "0" } }, (error, stdout, stderr) => error ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout));
+    const child = execFile("git", ["-C", cwd, ...args], { encoding: "buffer", maxBuffer: 64 << 20, windowsHide: true, timeout, env: { ...env, GIT_OPTIONAL_LOCKS: "0", ...more } }, (error, stdout, stderr) => error && !(typeof error.code === "number" && isFine?.(error.code)) ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout));
+    if (input === void 0)
+      return;
+    child.stdin.on("error", () => {
+    });
+    child.stdin.end(input);
   });
 }
 var line = async (cwd, ...args) => (await git(cwd, ...args)).toString().trim();
@@ -517,11 +537,11 @@ async function editedSinceStaged(top, files) {
   return files.filter((f) => edited.has(f));
 }
 async function lastCommit(top) {
-  const [oid, ...parents] = (await line(top, "rev-list", "--parents", "-n", "1", "HEAD")).split(" ");
-  if (!oid)
+  const [oid2, ...parents] = (await line(top, "rev-list", "--parents", "-n", "1", "HEAD")).split(" ");
+  if (!oid2)
     return null;
-  const { diffHash } = await change(top, oid, [parents[0] ?? EMPTY_TREE, oid]);
-  return { parent: parents[0] ?? UNBORN, diffHash, oid };
+  const { diffHash } = await change(top, oid2, [parents[0] ?? EMPTY_TREE, oid2]);
+  return { parent: parents[0] ?? UNBORN, diffHash, oid: oid2 };
 }
 var hasRemote = async (top, remote) => (await lines(top, "remote")).includes(remote);
 async function outgoing(top, remote) {
@@ -968,22 +988,1227 @@ var Pictures = class {
 };
 
 // packages/daemon/dist/share.js
-import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
-import { appendFileSync, closeSync, existsSync as existsSync2, lstatSync, mkdirSync as mkdirSync3, openSync, readdirSync, readFileSync as readFileSync2, readSync, realpathSync as realpathSync2, rmSync, statSync, writeFileSync as writeFileSync3, writeSync } from "node:fs";
+import { createHash as createHash4, randomUUID as randomUUID4 } from "node:crypto";
+import { appendFileSync, closeSync, existsSync as existsSync3, lstatSync as lstatSync2, mkdirSync as mkdirSync4, openSync, readdirSync as readdirSync2, readFileSync as readFileSync3, readSync, realpathSync as realpathSync2, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync4, writeSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
+import path5 from "node:path";
+
+// packages/daemon/dist/sync.js
+import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
+import { copyFileSync, existsSync as existsSync2, lstatSync, mkdirSync as mkdirSync3, readdirSync, readFileSync as readFileSync2, renameSync as renameSync2, rmdirSync, rmSync, statSync, watch, writeFileSync as writeFileSync3 } from "node:fs";
 import path4 from "node:path";
+import { deflateSync, inflateSync } from "node:zlib";
+var MAX_FILE = 10 << 20;
+var MAX_CHANGES = 1e3;
+var MAX_BYTES = 50 << 20;
+var MAX_GONE = 100;
+var YOUNG_MS = 150;
+var GONE_MS = 400;
+var MAX_ASKED = 8;
+var MAX_ASKED_BYTES = 2 << 20;
+var PER_MESSAGE = 200;
+var CLASH_MS = 8e3;
+var KEEP_PAST = 20;
+var QUIET_MS = 25e3;
+var STAYS = /(^|\/)(\.git|node_modules|\.venv|venv|__pycache__|\.ssh|\.aws)(\/|$)|(^|\/)(\.npmrc|\.netrc|\.pypirc|\.DS_Store|Thumbs\.db|settings\.local\.json|CLAUDE\.local\.md|~\$[^/]*|\.#[^/]*|[^/]*\.sw[a-p]|[^/]*~)$/i;
+var isOdd = (part) => !part || part === "." || part === ".." || /[\\\p{Cc}]/u.test(part) || /^(\.git|git~\d+)[. ]*(:.*)?$/i.test(part.replace(new RegExp("\\p{Cf}", "gu"), ""));
+var NOT_ON_WINDOWS = /[<>:"|?*]|[. ]$|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i;
+var isSynced = (file) => file.length <= 1024 && !STAYS.test(file) && !PRIVATE.test(file) && !file.split("/").some(isOdd);
+var NONE = "";
+var oidOf = (v) => v.replace("x", "");
+var isExec = (v) => v.endsWith("x");
+var modeOf = (v) => isExec(v) ? "100755" : "100644";
+var few = (names) => names.length > 4 ? `${names.slice(0, 4).join(", ")} and ${names.length - 4} more` : names.join(", ");
+var megabytes = (bytes) => `${Math.round(bytes / (1 << 20))} MB`;
+var Again = class extends Error {
+};
+var Sync = class {
+  folder;
+  room;
+  sweepMs;
+  state = null;
+  /** The files here, as git would store them. */
+  mine = /* @__PURE__ */ new Map();
+  tree = null;
+  headTree = null;
+  /** Files that are there and cannot be synced now, and files that are still being written. */
+  skipped = /* @__PURE__ */ new Map();
+  links = /* @__PURE__ */ new Set();
+  young = /* @__PURE__ */ new Set();
+  goneSince = /* @__PURE__ */ new Map();
+  refused = /* @__PURE__ */ new Map();
+  isLive = false;
+  isOpened = false;
+  /** What the guest said when it opened, until the host answers it. */
+  opened = null;
+  inbox = [];
+  getting = /* @__PURE__ */ new Map();
+  /** When each open question was asked. */
+  askedAt = /* @__PURE__ */ new Map();
+  gaveAt = 0;
+  known = /* @__PURE__ */ new Set();
+  offered = /* @__PURE__ */ new Set();
+  lastGiven = null;
+  /** Why nothing goes on, in words for the person. */
+  why = "";
+  told = /* @__PURE__ */ new Set();
+  gitFolder = null;
+  line = Promise.resolve();
+  isRunning = false;
+  isDue = false;
+  failures = 0;
+  timer = null;
+  watcher = null;
+  /** Goes up when the room ends, so that work under way stops before it writes. */
+  epoch = 0;
+  /** Goes up with every break, so that nothing made before it is sent after it. */
+  round = 0;
+  constructor(folder, room, sweepMs = process.platform === "linux" ? 1e3 : 5e3) {
+    this.folder = folder;
+    this.room = room;
+    this.sweepMs = sweepMs;
+  }
+  quietMs = QUIET_MS;
+  // ---- when it runs
+  /** Something may have changed. */
+  poke(ms = 100) {
+    const at = Date.now() + ms;
+    if (this.timer && this.timer.at <= at)
+      return;
+    if (this.timer)
+      clearTimeout(this.timer.it);
+    const it = setTimeout(() => {
+      this.timer = null;
+      void this.run();
+    }, ms);
+    it.unref();
+    this.timer = { at, it };
+  }
+  /** The connection came or went. Whatever was on its way is gone. */
+  linked() {
+    this.close();
+    this.opened = null;
+    this.poke(0);
+  }
+  close() {
+    this.round++;
+    this.isLive = this.isOpened = false;
+    this.inbox = [];
+    this.getting.clear();
+    this.askedAt.clear();
+    this.offered.clear();
+    this.refused.clear();
+  }
+  /** The program ends, or the room does. With `isOver` nothing of the room is kept but the copies made for the person. */
+  stop(isOver = false) {
+    this.epoch++;
+    this.close();
+    this.opened = null;
+    if (this.timer)
+      clearTimeout(this.timer.it);
+    this.timer = null;
+    this.isDue = false;
+    this.unwatch();
+    if (!isOver)
+      return;
+    const { own } = this;
+    this.state = this.tree = this.headTree = this.gitFolder = null;
+    this.mine = /* @__PURE__ */ new Map();
+    this.told.clear();
+    this.known.clear();
+    this.goneSince.clear();
+    try {
+      rmSync(own, { recursive: true, force: true });
+    } catch {
+    }
+  }
+  get own() {
+    return path4.join(this.folder(), "sync");
+  }
+  /** Where copies of work go before it is replaced. A folder of its own each time, so that no copy replaces another. */
+  newKept() {
+    return path4.join(this.folder(), "kept", `${(/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replaceAll(":", "-")}-${randomUUID3().slice(0, 4)}`);
+  }
+  async run() {
+    if (this.isRunning) {
+      this.isDue = true;
+      return;
+    }
+    this.isRunning = true;
+    const { epoch } = this;
+    try {
+      await this.inTurn(() => this.step());
+      this.told.delete("error");
+      this.failures = 0;
+    } catch (error) {
+      if (epoch === this.epoch) {
+        if (error instanceof Again)
+          this.poke(300);
+        else {
+          if (++this.failures > 3)
+            this.sayOnce("error", `Live sync has a problem: ${error.message.split("\n")[0]} It tries again by itself.`);
+          this.poke(this.failures > 3 ? this.sweepMs : 500);
+        }
+      }
+    } finally {
+      this.isRunning = false;
+      if (this.isDue)
+        this.poke();
+      this.isDue = false;
+    }
+  }
+  /** One thing at a time in the project. */
+  inTurn(run3) {
+    const done = this.line.then(run3);
+    this.line = done.catch(() => {
+    });
+    return done;
+  }
+  sayOnce(key2, words) {
+    if (this.told.has(key2))
+      return;
+    this.told.add(key2);
+    this.room.note(words);
+  }
+  explain(why) {
+    if (this.why === why)
+      return;
+    this.why = why;
+    this.room.moved();
+  }
+  view() {
+    const clashes = Object.entries(this.state?.stuck ?? {}).filter(([, s]) => !s.isBlocked).map(([p]) => p);
+    return { isLive: this.isLive && !this.why, why: this.why, clashes };
+  }
+  // ---- whether this copy can take part
+  async place(top) {
+    if (this.gitFolder?.top === top)
+      return this.gitFolder;
+    const [own, common, format] = (await line(top, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--show-object-format")).split(/\r?\n/);
+    return this.gitFolder = { top, own, common, objects: path4.join(common, "objects"), oidLength: format === "sha256" ? 64 : 40 };
+  }
+  /** What tells that git did something: compared before and after a look at the files. Null while git is at work. */
+  async mark(top) {
+    const { own } = await this.place(top);
+    if (existsSync2(path4.join(own, "index.lock")))
+      return null;
+    const index = lstatSync(path4.join(own, "index"), { throwIfNoEntry: false });
+    if (index && Math.abs(Date.now() - index.mtimeMs) < 2 * YOUNG_MS)
+      return null;
+    const isMerging = ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD"].some((n) => existsSync2(path4.join(own, n)));
+    return `${readFileSync2(path4.join(own, "HEAD"), "utf8").trim()}
+${index?.mtimeMs}
+${isMerging}
+${this.tipOf(this.room.shared?.branch ?? "")}`;
+  }
+  /** Read from its file, as git is slow to start on Windows. Git may also keep it in another place, and then this is empty. */
+  tipOf(branch) {
+    try {
+      const tip = readFileSync2(path4.join(this.gitFolder.common, "refs", "heads", branch), "utf8").trim();
+      return /^[0-9a-f]{40,64}$/.test(tip) ? tip : "";
+    } catch {
+      return "";
+    }
+  }
+  /** Null when it can. */
+  whyNot(shared, mark) {
+    const [head, , isMerging] = mark.split("\n");
+    if (isMerging === "true")
+      return "a merge or rebase is not finished here";
+    if (head !== `ref: refs/heads/${shared.branch}`)
+      return `this copy is not on the branch ${shared.branch}`;
+    return null;
+  }
+  async step() {
+    const { epoch } = this;
+    const { shared, role } = this.room;
+    if (!shared || !role || !this.room.isWanted || !this.room.isLinked)
+      return this.rest("");
+    if (!existsSync2(shared.top))
+      return this.rest(`the folder ${shared.top} is gone`);
+    const mark = await this.mark(shared.top);
+    if (epoch !== this.epoch)
+      return;
+    if (mark === null)
+      return this.poke(300);
+    const why = this.whyNot(shared, mark);
+    if (why)
+      return this.rest(why);
+    this.watch(shared.top);
+    this.load(shared);
+    if (!this.isOpened && role === "guest") {
+      const heads = await Promise.all([headOf(shared.top), commitAt(shared.top, refOf(shared.branch))]);
+      this.room.post("sync.open", { id: this.state?.id ?? "", seq: this.state?.seq ?? 0, heads: [...heads, shared.theirs].filter((h) => h && h !== UNBORN) });
+      this.isOpened = true;
+    }
+    if (role === "host" && this.opened && !this.isLive)
+      await this.answer(shared, this.opened);
+    if (!this.isLive || epoch !== this.epoch)
+      return;
+    if (role === "guest" && this.isUnanswered()) {
+      this.close();
+      return this.poke(0);
+    }
+    const ready = await this.ready();
+    const old = Object.values(this.state.stuck).filter((s) => !ready.some((f) => f.path === s.path));
+    const before = new Map([...ready, ...old].map((f) => [f.path, this.signature(f.path)]));
+    try {
+      await this.head(shared.top);
+      await this.look(shared.top);
+      if (await this.mark(shared.top) !== mark || epoch !== this.epoch || !this.isLive)
+        throw new Again();
+      if (role === "host")
+        await this.decide(ready, before);
+      else
+        await this.merge([...old, ...ready], new Set(ready), before);
+    } catch (error) {
+      if (epoch === this.epoch && this.isLive)
+        this.inbox = [...ready, ...this.inbox.filter((f) => !ready.includes(f))];
+      throw error;
+    }
+    if (epoch !== this.epoch || !this.isLive)
+      return;
+    this.explain(await this.publish(role));
+    this.askForHelp();
+    if (this.inbox.length || this.young.size)
+      this.poke(this.getting.size ? 1e3 : 200);
+    if (!this.watcher)
+      this.poke(this.sweepMs);
+    if (ready.length)
+      this.room.settled();
+  }
+  /** Such as when the host could not read a file for a moment, or held its own changes back when it was asked. */
+  isUnanswered() {
+    const now = Date.now();
+    const asked = Object.keys(this.state.asked);
+    for (const file of this.askedAt.keys())
+      if (this.state.asked[file] === void 0)
+        this.askedAt.delete(file);
+    for (const file of asked)
+      if (!this.askedAt.has(file))
+        this.askedAt.set(file, now);
+    return [...this.getting.values()].some((g) => now - g.since > this.quietMs) || now - this.gaveAt > this.quietMs && [...this.askedAt.values()].some((at) => now - at > this.quietMs);
+  }
+  rest(why) {
+    if (this.isLive || this.isOpened)
+      this.room.post("sync.stop", {});
+    this.close();
+    this.unwatch();
+    this.explain(why);
+  }
+  watch(top) {
+    if (this.watcher?.top === top)
+      return;
+    this.unwatch();
+    if (process.platform !== "win32" && process.platform !== "darwin")
+      return;
+    try {
+      const it = watch(top, { recursive: true, persistent: false }, (_, name) => {
+        const file = name?.toString().replaceAll("\\", "/");
+        if (!file || isSynced(file))
+          this.poke(YOUNG_MS + 20);
+      });
+      it.on("error", () => this.unwatch());
+      this.watcher = { top, it };
+    } catch {
+    }
+  }
+  unwatch() {
+    this.watcher?.it.close();
+    this.watcher = null;
+  }
+  /** Called now and then. */
+  tick() {
+    this.poke(0);
+  }
+  // ---- what both sides agreed on
+  get stateFile() {
+    return path4.join(this.own, "state.json");
+  }
+  load({ top, branch }) {
+    if (!this.state) {
+      try {
+        this.state = readJson(this.stateFile);
+      } catch {
+      }
+      if (this.state)
+        this.tidy(this.state);
+    }
+    if (this.state && (this.state.top !== top || this.state.branch !== branch))
+      this.state = null;
+  }
+  save() {
+    writeJson(this.stateFile, this.state);
+  }
+  /** Both have seen `is`. What a side has here is compared with this. */
+  agree(file, is, seq, isMine, more = []) {
+    const s = this.state;
+    const before = s.agreed[file];
+    const past = [.../* @__PURE__ */ new Set([...before?.past ?? [], this.agreedOn(file), ...more])].filter((v) => v !== is).slice(-KEEP_PAST);
+    s.agreed[file] = { is, seq: Math.max(before?.seq ?? 0, seq), past, ...(isMine || before?.isMine) && is !== NONE && { isMine: true } };
+  }
+  agreedOn(file) {
+    return this.state.agreed[file]?.is ?? this.tree.files.get(file) ?? NONE;
+  }
+  /** The files of a commit, as far as they are synced. */
+  async filesOf(top, commit) {
+    const files = /* @__PURE__ */ new Map();
+    for (const entry of await list(top, "ls-tree", "-r", "-z", "--full-tree", commit)) {
+      const [, mode, oid2, file] = /^(\d+) \w+ (\w+)\t([\s\S]+)$/.exec(entry);
+      if (mode.startsWith("100") && isSynced(file))
+        files.set(file, `${oid2}${mode === "100755" ? "x" : ""}`);
+    }
+    return files;
+  }
+  async begin({ top, branch }, id2, base) {
+    const files = await this.filesOf(top, base);
+    this.state = { id: id2, top, branch, base, seq: 0, agreed: {}, asked: {}, stuck: {} };
+    this.tree = { commit: base, files };
+    this.save();
+    this.room.note(`Live sync is on: files you or ${this.room.friend} save in ${this.room.shared.name} show up on both computers by themselves, also before they are committed. /room sync off stops it.`);
+  }
+  /** The host has heard that the guest is ready. */
+  async answer(shared, open) {
+    const s = this.state;
+    if (s && s.id === open.id && open.seq <= s.seq && await this.withTree(shared.top)) {
+      this.isLive = true;
+      this.room.post("sync.start", { id: s.id });
+      this.send("sync.set", Object.entries(s.agreed).filter(([, a]) => a.seq > open.seq).sort(([, a], [, b]) => a.seq - b.seq).map(([p]) => this.setFor(p)));
+      return this.room.moved();
+    }
+    for (const theirs of open.heads) {
+      if (!await exists(shared.top, theirs))
+        continue;
+      const base = await line(shared.top, "merge-base", "HEAD", theirs).catch(() => "");
+      if (!base)
+        continue;
+      const id2 = randomUUID3();
+      await this.begin(shared, id2, base);
+      this.isLive = true;
+      this.room.post("sync.start", { id: id2, base });
+      return this.room.moved();
+    }
+    this.explain("the two copies have no commit in common yet");
+  }
+  /** Reads the commit it began from after a restart. False when that is gone, as after a rebase. */
+  async withTree(top) {
+    const { base } = this.state;
+    if (this.tree?.commit === base)
+      return true;
+    if (!await exists(top, base))
+      return false;
+    this.tree = { commit: base, files: await this.filesOf(top, base) };
+    return true;
+  }
+  // ---- messages
+  receive(type, payload) {
+    const message = { type, payload };
+    const { role } = this.room;
+    switch (message.type) {
+      case "sync.open":
+        if (role !== "host")
+          return true;
+        this.close();
+        this.opened = message.payload;
+        break;
+      case "sync.start":
+        if (role === "guest" && this.isOpened)
+          void this.inTurn(() => this.started(message.payload)).catch(() => this.close());
+        break;
+      case "sync.set":
+      case "sync.ask":
+        void this.inTurn(async () => {
+          if (!this.isLive || message.payload.id !== this.state?.id || message.type === "sync.set" !== (role === "guest"))
+            return;
+          this.inbox.push(...message.payload.files.filter((f) => isSynced(f.path) && f.size <= MAX_FILE));
+        });
+        break;
+      case "sync.no": {
+        const { path: file, reason: reason2, isClash } = message.payload;
+        if (message.payload.id !== this.state?.id)
+          return true;
+        if (isClash)
+          this.room.note(`You and ${this.room.friend} changed the same lines in ${cleanText(file)}. Each of you keeps your own version until ${this.room.friend}'s Claude has combined them.`);
+        else if (this.state.asked[file] !== void 0) {
+          this.refused.set(file, this.state.asked[file]);
+          delete this.state.asked[file];
+          this.sayOnce(`no ${file}`, `${cleanText(file)} does not go to ${this.room.friend}'s copy: ${cleanText(reason2)}`);
+        }
+        break;
+      }
+      case "sync.want":
+        void this.give(message.payload);
+        return true;
+      case "sync.data":
+        this.got(message.payload);
+        return true;
+      case "sync.stop":
+        this.close();
+        this.opened = null;
+        this.isOpened = role === "guest";
+        this.room.moved();
+        return true;
+      default:
+        return false;
+    }
+    this.poke(0);
+    return true;
+  }
+  async started({ id: id2, base }) {
+    const { shared } = this.room;
+    if (!shared || !this.isOpened)
+      return;
+    this.close();
+    this.isOpened = true;
+    if (this.state?.id !== id2) {
+      if (!base)
+        return;
+      await this.begin(shared, id2, base);
+    } else if (!await this.withTree(shared.top)) {
+      this.state = null;
+      this.isOpened = false;
+      return;
+    }
+    this.isLive = true;
+    this.send("sync.ask", Object.entries(this.state.asked).map(([p, is]) => this.askFor(p, is)));
+    this.room.moved();
+  }
+  setFor(file) {
+    const a = this.state.agreed[file];
+    return { path: file, is: a.is, size: 0, seq: a.seq, past: a.past };
+  }
+  /** `committed`: what this version went on from, if that was never sent by itself. */
+  askFor(file, is, committed = []) {
+    return { path: file, is, size: 0, was: this.agreedOn(file), past: [.../* @__PURE__ */ new Set([...this.state.agreed[file]?.past ?? [], ...committed])].slice(-KEEP_PAST) };
+  }
+  send(type, files) {
+    const { id: id2, top } = this.state;
+    if (!files.length)
+      return;
+    const { round } = this;
+    this.posting = this.posting.then(async () => {
+      const sizes = await this.sizesOf(top, files.map((f) => oidOf(f.is)));
+      if (round !== this.round || !this.isLive)
+        return;
+      if (!this.room.isWanted)
+        return this.close();
+      const whole = files.map((f) => ({ ...f, size: sizes.get(oidOf(f.is)) ?? 0 }));
+      for (const f of whole)
+        if (f.is)
+          this.offered.add(oidOf(f.is));
+      for (let i = 0; i < whole.length; i += PER_MESSAGE)
+        this.room.post(type, { id: id2, files: whole.slice(i, i + PER_MESSAGE) });
+    }).catch(() => {
+      if (round !== this.round)
+        return;
+      this.close();
+      this.poke(1e3);
+    });
+  }
+  posting = Promise.resolve();
+  // ---- contents
+  get objects() {
+    return path4.join(this.own, "objects");
+  }
+  looseFile(oid2) {
+    return path4.join(this.objects, oid2.slice(0, 2), oid2.slice(2));
+  }
+  env(isIndexed = false) {
+    return {
+      GIT_OBJECT_DIRECTORY: this.objects,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: this.gitFolder.objects,
+      ...isIndexed && { GIT_INDEX_FILE: path4.join(this.own, "index") }
+    };
+  }
+  /** Runs git with the room's own index and objects, so that those of the project stay as they are. */
+  ownGit(top, args, extra = {}) {
+    mkdirSync3(this.objects, { recursive: true, mode: 448 });
+    return gitWith(top, { ...extra, env: this.env(true) }, ...QUIETLY, "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false", "-c", "core.safecrlf=false", ...args);
+  }
+  store(bytes) {
+    const whole = Buffer.concat([Buffer.from(`blob ${bytes.length}\0`), bytes]);
+    const oid2 = createHash3(this.gitFolder.oidLength === 64 ? "sha256" : "sha1").update(whole).digest("hex");
+    const file = this.looseFile(oid2);
+    if (!existsSync2(file)) {
+      mkdirSync3(path4.dirname(file), { recursive: true, mode: 448 });
+      const temporary = `${file}.${process.pid}.tmp`;
+      writeFileSync3(temporary, deflateSync(whole, { level: 1 }), { mode: 384 });
+      renameSync2(temporary, file);
+    }
+    this.known.add(oid2);
+    return oid2;
+  }
+  /** The contents, when git has them in a file of their own. That is where it puts everything new. */
+  loose(oid2) {
+    for (const folder of [this.objects, this.gitFolder.objects]) {
+      try {
+        const whole = inflateSync(readFileSync2(path4.join(folder, oid2.slice(0, 2), oid2.slice(2))));
+        if (whole.subarray(0, 5).toString() === "blob ")
+          return whole.subarray(whole.indexOf(0) + 1);
+      } catch {
+      }
+    }
+    return null;
+  }
+  async sizesOf(top, oids) {
+    const found = /* @__PURE__ */ new Map();
+    for (const oid2 of new Set(oids.filter(Boolean))) {
+      const bytes = this.loose(oid2);
+      if (bytes)
+        found.set(oid2, bytes.length);
+    }
+    const asked = [...new Set(oids.filter((oid2) => oid2 && !found.has(oid2)))];
+    if (!asked.length)
+      return found;
+    const out = (await this.ownGit(top, ["cat-file", "--batch-check"], { input: asked.join("\n") + "\n" })).toString().split("\n");
+    return new Map([...found, ...out.flatMap((l) => {
+      const [oid2, type, size2] = l.split(" ");
+      return type === "blob" ? [[oid2, Number(size2)]] : [];
+    })]);
+  }
+  async read(top, oid2) {
+    return !oid2 ? Buffer.alloc(0) : this.loose(oid2) ?? this.ownGit(top, ["cat-file", "blob", oid2]);
+  }
+  /** The next files whose contents are all here. For the others the contents are asked for. */
+  async ready() {
+    if (!this.inbox.length)
+      return [];
+    const { top } = this.state;
+    const unsure = this.inbox.slice(0, 2e3).filter((f) => f.is && !this.known.has(oidOf(f.is)));
+    for (const oid2 of (await this.sizesOf(top, unsure.map((f) => oidOf(f.is)))).keys())
+      this.known.add(oid2);
+    let bytes = [...this.getting.values()].reduce((sum, g) => sum + Math.min(g.size, PACK_PIECE), 0);
+    for (const f of unsure) {
+      const oid2 = oidOf(f.is);
+      if (this.known.has(oid2) || this.getting.has(oid2))
+        continue;
+      if (this.getting.size >= MAX_ASKED || bytes >= MAX_ASKED_BYTES && this.getting.size)
+        break;
+      bytes += Math.min(f.size, PACK_PIECE);
+      this.getting.set(oid2, { size: f.size, at: 0, pieces: [], since: Date.now() });
+      this.room.post("sync.want", { oid: oid2, at: 0 });
+    }
+    const end = this.inbox.findIndex((f) => f.is && !this.known.has(oidOf(f.is)));
+    return [...new Map(this.inbox.splice(0, end < 0 ? this.inbox.length : end).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0)).map((f) => [f.path, f])).values()];
+  }
+  async give({ oid: oid2, at }) {
+    if (!this.isLive || !this.room.isWanted || !this.offered.has(oid2) || !this.state)
+      return;
+    try {
+      const bytes = this.lastGiven?.oid === oid2 ? this.lastGiven.bytes : await this.read(this.state.top, oid2);
+      this.lastGiven = { oid: oid2, bytes };
+      this.gaveAt = Date.now();
+      if (at <= bytes.length && this.room.isWanted)
+        this.room.post("sync.data", { oid: oid2, at, data: bytes.subarray(at, at + PACK_PIECE).toString("base64") });
+    } catch {
+    }
+  }
+  got({ oid: oid2, at, data }) {
+    const g = this.getting.get(oid2);
+    if (!g || g.at !== at)
+      return;
+    const piece2 = Buffer.from(data, "base64");
+    g.pieces.push(piece2);
+    g.at += piece2.length;
+    g.since = Date.now();
+    if (g.at < g.size && piece2.length)
+      return void this.room.post("sync.want", { oid: oid2, at: g.at });
+    this.getting.delete(oid2);
+    try {
+      if (this.gitFolder)
+        this.store(Buffer.concat(g.pieces));
+      this.poke(this.known.has(oid2) ? 0 : 1e3);
+    } catch {
+      this.poke(1e3);
+    }
+  }
+  /** Old versions nobody needs any more. */
+  tidy(s) {
+    const needed = new Set([...Object.values(s.agreed).map((a) => a.is), ...Object.values(s.asked), ...Object.values(s.stuck).map((f) => f.is)].map(oidOf));
+    void this.inTurn(async () => {
+      if (this.state !== s)
+        return;
+      const old = Date.now() - 7 * 864e5;
+      for (const two of existsSync2(this.objects) ? readdirSync(this.objects) : []) {
+        for (const rest of two.length === 2 ? readdirSync(path4.join(this.objects, two)) : []) {
+          const file = path4.join(this.objects, two, rest);
+          if (!needed.has(two + rest) && statSync(file).mtimeMs < old)
+            rmSync(file, { force: true });
+        }
+      }
+    }).catch(() => {
+    });
+  }
+  // ---- what is here
+  signature(file) {
+    const stat = lstatSync(path4.join(this.state.top, file), { bigint: true, throwIfNoEntry: false });
+    return stat ? `${stat.mtimeNs} ${stat.size} ${stat.ino}` : "none";
+  }
+  /** Reads what changed here since the last look into the room's own index. */
+  async look(top) {
+    const index = path4.join(this.own, "index");
+    mkdirSync3(this.own, { recursive: true, mode: 448 });
+    await this.place(top);
+    let isNew = !existsSync2(index) || !this.mine.size;
+    if (!existsSync2(index)) {
+      try {
+        copyFileSync(path4.join(this.gitFolder.own, "index"), index);
+        await this.ownGit(top, ["ls-files", "-s", "-z"]);
+      } catch {
+        rmSync(index, { force: true });
+        await this.ownGit(top, ["read-tree", "HEAD"]);
+      }
+    }
+    const found = [...new Set((await this.ownGit(top, ["ls-files", "-z", "-m", "-o", "--exclude-standard"])).toString().split("\0"))].filter((f) => f && !f.endsWith("/") && isSynced(f));
+    this.skipped = new Map([...this.links].map((file) => [file, "it is a link or a folder"]));
+    this.young.clear();
+    const now = Date.now();
+    const isGone = /* @__PURE__ */ new Set();
+    const changed = [];
+    for (const file of found) {
+      const stat = lstatSync(path4.join(top, file), { throwIfNoEntry: false });
+      if (!stat) {
+        isGone.add(file);
+        const since = this.goneSince.get(file) ?? now;
+        this.goneSince.set(file, since);
+        if (now - since < GONE_MS)
+          this.young.add(file);
+        else
+          changed.push(file);
+      } else if (!stat.isFile())
+        this.skipped.set(file, "it is a link or a folder");
+      else if (stat.size > MAX_FILE)
+        this.skipped.set(file, `it is over ${megabytes(MAX_FILE)}`);
+      else if (Math.abs(now - stat.mtimeMs) < YOUNG_MS)
+        this.young.add(file);
+      else
+        changed.push(file);
+    }
+    for (const file of this.goneSince.keys())
+      if (!isGone.has(file))
+        this.goneSince.delete(file);
+    for (const file of await this.filtered(top, changed))
+      this.skipped.set(file, "a git filter such as LFS looks after it");
+    const readable = changed.filter((f) => !this.skipped.has(f));
+    if (readable.length) {
+      isNew = true;
+      const add = (files) => this.ownGit(top, ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], { input: files.join("\0") + "\0" });
+      await add(readable).catch(async () => {
+        for (const file of readable)
+          await add([file]).catch(() => this.skipped.set(file, "it cannot be read"));
+      });
+    }
+    if (!isNew)
+      return;
+    this.mine = /* @__PURE__ */ new Map();
+    this.links.clear();
+    for (const entry of (await this.ownGit(top, ["ls-files", "-s", "-z"])).toString().split("\0")) {
+      const [, mode, oid2, file] = /^(\d+) (\w+) 0\t([\s\S]+)$/.exec(entry) ?? [];
+      if (!file || !isSynced(file))
+        continue;
+      if (mode.startsWith("100"))
+        this.mine.set(file, `${oid2}${mode === "100755" ? "x" : ""}`);
+      else {
+        this.links.add(file);
+        this.skipped.set(file, "it is a link or a folder");
+      }
+    }
+  }
+  /** Files that git changes with a program on the way in and out. */
+  // shortcut: only the .gitattributes at the top is looked at. Look in every folder if a project with LFS set up deeper is seen.
+  async filtered(top, files) {
+    const attributes = path4.join(top, ".gitattributes");
+    if (!files.length || !existsSync2(attributes) || !readFileSync2(attributes, "utf8").includes("filter="))
+      return [];
+    const out = (await gitWith(top, { input: files.join("\0") + "\0" }, "check-attr", "-z", "--stdin", "filter")).toString().split("\0");
+    return files.filter((_, i) => !["unspecified", "unset", ""].includes(out[i * 3 + 2] ?? ""));
+  }
+  async head(top) {
+    const commit = this.tipOf(this.state.branch) || await headOf(top);
+    if (this.headTree?.commit !== commit)
+      this.headTree = { commit, files: commit === UNBORN ? /* @__PURE__ */ new Map() : await this.filesOf(top, commit) };
+    return this.headTree.files;
+  }
+  // ---- bringing in what the other side has
+  /** Why a file cannot be written here, whatever is in it. */
+  blocked(file) {
+    const { top } = this.state;
+    if (process.platform === "win32" && file.split("/").some((p) => NOT_ON_WINDOWS.test(p)))
+      return "Windows does not allow that name";
+    for (let folder = path4.posix.dirname(file); folder !== "."; folder = path4.posix.dirname(folder)) {
+      const stat = lstatSync(path4.join(top, folder), { throwIfNoEntry: false });
+      if (stat && !stat.isDirectory())
+        return `${folder} is not a folder there`;
+    }
+    const reason2 = this.skipped.get(file);
+    if (reason2)
+      return `the one there cannot be synced, because ${reason2}`;
+    if (!this.mine.has(file) && lstatSync(path4.join(top, file), { throwIfNoEntry: false }))
+      return "another file is in that place, which git ignores or whose name differs only in capitals";
+    return null;
+  }
+  /** The host takes a change when its own file is still what the guest started from. Otherwise it sends its own, and the guest merges. */
+  async decide(asks, before) {
+    const taken = [];
+    for (const f of asks) {
+      if (f.is === f.was) {
+        if (f.is === this.agreedOn(f.path))
+          this.agree(f.path, f.is, 0, false, f.past);
+        continue;
+      }
+      if (this.young.has(f.path)) {
+        this.inbox.unshift(f);
+        continue;
+      }
+      const agreed = this.agreedOn(f.path);
+      if (f.was !== agreed || !this.skipped.has(f.path) && (this.mine.get(f.path) ?? NONE) !== agreed)
+        continue;
+      const reason2 = this.blocked(f.path);
+      if (reason2)
+        this.room.post("sync.no", { id: this.state.id, path: f.path, reason: reason2 });
+      else
+        taken.push(f);
+    }
+    const failed = await this.put(taken.map((f) => ({ file: f.path, to: f.is })), before);
+    const done = taken.filter((f) => !failed.has(f.path));
+    this.inbox.unshift(...taken.filter((f) => failed.has(f.path)));
+    if (!done.length)
+      return;
+    for (const f of done)
+      this.agree(f.path, f.is, ++this.state.seq, false, f.past);
+    this.save();
+    this.send("sync.set", done.map((f) => this.setFor(f.path)));
+  }
+  async merge(files, isNews, before) {
+    const s = this.state;
+    const { top } = s;
+    if (!files.length)
+      return;
+    const puts = [];
+    const agreed = [];
+    let isChanged = isNews.size > 0;
+    for (const f of files) {
+      if (this.young.has(f.path)) {
+        if (isNews.has(f))
+          this.inbox.unshift(f);
+        continue;
+      }
+      const known = s.agreed[f.path];
+      if (isNews.has(f) && known && (f.seq ?? 0) < known.seq)
+        continue;
+      const asked = s.asked[f.path];
+      if (asked !== void 0 && (f.is === asked || f.past?.includes(asked) && !known?.past.includes(asked)))
+        this.agree(f.path, asked, s.agreed[f.path]?.seq ?? 0, true);
+      delete s.asked[f.path];
+      const [base, mine] = [this.agreedOn(f.path), this.mine.get(f.path) ?? NONE];
+      const key2 = `${base} ${mine} ${f.is}`;
+      const stuck = s.stuck[f.path];
+      if (stuck && !stuck.isBlocked && stuck.tried === key2)
+        continue;
+      const to = await this.combined(top, base, mine, f.is);
+      const reason2 = to === mine && !this.skipped.has(f.path) ? null : this.blocked(f.path);
+      if (to === null || reason2) {
+        isChanged ||= stuck?.isBlocked !== (reason2 ?? void 0);
+        s.stuck[f.path] = {
+          path: f.path,
+          is: f.is,
+          size: f.size,
+          seq: f.seq,
+          since: stuck?.since ?? Date.now(),
+          tried: key2,
+          ...stuck?.isTold && { isTold: true },
+          ...stuck?.shown !== void 0 && { shown: stuck.shown },
+          ...reason2 && { isBlocked: reason2 }
+        };
+        if (reason2)
+          this.sayOnce(`blocked ${f.path}`, `${cleanText(f.path)} from ${this.room.friend}'s side is not in your copy: ${reason2}.`);
+      } else if (to === mine)
+        agreed.push(f);
+      else
+        puts.push({ file: f.path, to, from: f });
+    }
+    const failed = await this.put(puts, before);
+    for (const { file, from } of puts) {
+      if (!failed.has(file))
+        agreed.push(from);
+      else if (isNews.has(from))
+        this.inbox.unshift(from);
+    }
+    for (const f of agreed) {
+      this.agree(f.path, f.is, f.seq ?? 0, false);
+      s.agreed[f.path].past = f.past ?? [];
+      delete s.stuck[f.path];
+      isChanged = true;
+    }
+    if (this.isLive)
+      s.seq = this.inbox.length ? Math.min(...this.inbox.map((f) => f.seq ?? 0)) - 1 : Math.max(s.seq, ...[...isNews].map((f) => f.seq ?? 0));
+    if (isChanged) {
+      this.save();
+      this.room.moved();
+    }
+  }
+  /** Null when both changed the same place. */
+  async combined(top, base, mine, theirs) {
+    if (mine === theirs || theirs === base)
+      return mine;
+    if (mine === base)
+      return theirs;
+    if (theirs === NONE)
+      return mine;
+    if (mine === NONE)
+      return theirs;
+    const x = isExec(mine) !== isExec(base) ? isExec(mine) : isExec(theirs);
+    const [a, b, c] = [oidOf(mine), oidOf(base), oidOf(theirs)];
+    if (a === c || c === b)
+      return `${a}${x ? "x" : ""}`;
+    if (a === b)
+      return `${c}${x ? "x" : ""}`;
+    const { text: text3, clashes } = await this.mergeText(top, a, b, c);
+    return clashes ? null : `${this.store(text3)}${x ? "x" : ""}`;
+  }
+  async mergeText(top, mine, base, theirs, labels = ["yours", "before", "theirs"]) {
+    const folder = path4.join(this.own, "merge");
+    mkdirSync3(folder, { recursive: true, mode: 448 });
+    const files = await Promise.all([mine, base, theirs].map(async (oid2, i) => {
+      const file = path4.join(folder, `${i}`);
+      writeFileSync3(file, await this.read(top, oid2).catch(() => Buffer.alloc(0)), { mode: 384 });
+      return file;
+    }));
+    let clashes = 0;
+    const text3 = await gitWith(top, { isFine: (code) => (clashes = code) > 0 }, "merge-file", "-p", "-q", "--diff3", ...labels.flatMap((l) => ["-L", l]), ...files);
+    return { text: text3, clashes };
+  }
+  /** Writes versions into the project, each only if the file is still as it was seen. Answers with those that were not. */
+  async put(all, before) {
+    const failed = /* @__PURE__ */ new Set();
+    if (!all.length)
+      return failed;
+    const s = this.state;
+    const { epoch } = this;
+    const { top } = s;
+    const head = this.headTree.files;
+    const items = [...all].sort((a, b) => Number(a.to !== NONE) - Number(b.to !== NONE));
+    const zero = "0".repeat(this.gitFolder.oidLength);
+    await this.ownGit(top, ["update-index", "-z", "--index-info"], { input: items.map(({ file, to }) => `${to ? modeOf(to) : "0"} ${oidOf(to) || zero}	${file}\0`).join("") });
+    const staging = path4.join(this.gitFolder.own, "duomorph-sync");
+    rmSync(staging, { recursive: true, force: true });
+    const writes = items.filter((i) => i.to);
+    try {
+      if (writes.length)
+        await this.ownGit(top, ["checkout-index", "-f", "-z", "--stdin", `--prefix=${staging.replaceAll("\\", "/")}/`], { input: writes.map((i) => i.file).join("\0") + "\0" });
+      if (epoch !== this.epoch)
+        throw new Again();
+      const kept = [];
+      const folder = this.newKept();
+      for (const { file, to } of items) {
+        const target = path4.join(top, file);
+        if (this.signature(file) !== before.get(file)) {
+          failed.add(file);
+          continue;
+        }
+        const mine = this.mine.get(file) ?? NONE;
+        const committed = head.get(file) ?? NONE;
+        try {
+          if (mine && mine !== committed && (to === NONE || to === committed) && s.agreed[file]?.isMine) {
+            const copy = path4.join(folder, file);
+            mkdirSync3(path4.dirname(copy), { recursive: true, mode: 448 });
+            copyFileSync(target, copy);
+            kept.push(file);
+          }
+          if (to) {
+            mkdirSync3(path4.dirname(target), { recursive: true });
+            renameSync2(path4.join(staging, file), target);
+            this.mine.set(file, to);
+          } else {
+            rmSync(target, { force: true });
+            this.mine.delete(file);
+            this.emptied(path4.dirname(target), top);
+          }
+        } catch {
+          failed.add(file);
+        }
+      }
+      const left = items.filter((i) => failed.has(i.file));
+      if (left.length)
+        await this.ownGit(top, ["update-index", "-z", "--index-info"], { input: left.map(({ file }) => {
+          const is = this.mine.get(file) ?? NONE;
+          return `${is ? modeOf(is) : "0"} ${oidOf(is) || zero}	${file}\0`;
+        }).join("") });
+      if (kept.length)
+        this.room.note(`${this.room.friend}'s side undid changes in ${few(kept.map(cleanText))} that were not committed, so they are gone here too. A copy from before is in ${folder}`);
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
+    return failed;
+  }
+  /** Git keeps no empty folders either. */
+  emptied(folder, top) {
+    for (let at = folder; at !== top && at.startsWith(top) && path4.relative(at, this.room.cwd) !== ""; at = path4.dirname(at)) {
+      try {
+        rmdirSync(at);
+      } catch {
+        return;
+      }
+    }
+  }
+  // ---- sending what is new here
+  /** Answers with why nothing goes, if so. */
+  async publish(role) {
+    const s = this.state;
+    const changed = [];
+    const news = [];
+    const head = this.headTree.files;
+    const files = /* @__PURE__ */ new Set([...this.mine.keys(), ...this.tree.files.keys(), ...Object.keys(s.agreed)]);
+    for (const file of files) {
+      const is = this.mine.get(file) ?? NONE;
+      if (is === this.agreedOn(file)) {
+        this.refused.delete(file);
+        const committed2 = head.get(file) ?? NONE;
+        if (committed2 !== is && !s.agreed[file]?.past.includes(committed2) && !s.stuck[file] && s.asked[file] === void 0 && !this.young.has(file) && !this.skipped.has(file))
+          news.push([file, is]);
+      } else if (!this.skipped.has(file) && !this.young.has(file) && !s.stuck[file] && s.asked[file] === void 0 && this.refused.get(file) !== is)
+        changed.push([file, is]);
+    }
+    for (const [file, reason2] of this.skipped)
+      if (reason2.includes("MB"))
+        this.sayOnce(`big ${file}`, `${file} does not go to ${this.room.friend} while you work, because ${reason2}. It goes over when it is committed.`);
+    if (!changed.length && !news.length) {
+      this.told.delete("held");
+      return "";
+    }
+    const loose = changed.filter(([file, is]) => is !== (head.get(file) ?? NONE));
+    const gone = loose.filter(([, is]) => is === NONE).length;
+    const sizes = loose.length > 50 ? [...(await this.sizesOf(s.top, loose.map(([, is]) => oidOf(is)))).values()].reduce((a, b) => a + b, 0) : 0;
+    if (loose.length > MAX_CHANGES || sizes > MAX_BYTES || gone > MAX_GONE || gone > 10 && gone > head.size / 2) {
+      const what = gone > MAX_GONE || gone > loose.length / 2 ? `${gone} files are gone from your copy at once` : `${loose.length} files changed at once`;
+      this.sayOnce("held", `${what}, so live sync sends nothing from your side for now. If a tool made them, add them to .gitignore. If you meant it, commit it.`);
+      return `${what}, so nothing is sent`;
+    }
+    this.told.delete("held");
+    const committed = (file) => [head.get(file) ?? NONE];
+    for (const [file, is] of [...changed, ...news]) {
+      if (role === "host")
+        this.agree(file, is, ++s.seq, true, committed(file));
+      else if (is === this.agreedOn(file))
+        this.agree(file, is, 0, false, committed(file));
+      else
+        s.asked[file] = is;
+    }
+    this.save();
+    this.send(role === "host" ? "sync.set" : "sync.ask", [...changed, ...news].map(([file, is]) => role === "host" ? this.setFor(file) : this.askFor(file, is, committed(file))));
+    if (changed.length)
+      this.room.log("live sync", changed.map(([file, is]) => `${file}${is ? "" : " (deleted)"}`).join(", "));
+    return "";
+  }
+  // ---- when both changed the same lines
+  askForHelp() {
+    const s = this.state;
+    const all = Object.values(s.stuck).filter((f) => !f.isBlocked && !f.isTold);
+    const due = all.filter((f) => Date.now() - f.since >= CLASH_MS);
+    if (all.length > due.length)
+      this.poke(1e3);
+    if (!due.length)
+      return;
+    for (const f of due) {
+      f.isTold = true;
+      this.room.post("sync.no", { id: s.id, path: f.path, reason: "", isClash: true });
+    }
+    this.save();
+    this.room.note(`You and ${this.room.friend} changed the same lines in ${few(due.map((f) => cleanText(f.path)))}. Each of you keeps your own version until your Claude has combined them.`);
+    this.room.clash(due.map((f) => f.path));
+  }
+  /** Both versions of a file, for the one who combines them. */
+  async clashText(file) {
+    return this.inTurn(async () => {
+      const f = await this.stuckOn(file);
+      const { top } = this.state;
+      await this.look(top);
+      const mine = this.mine.get(file) ?? NONE;
+      f.shown = f.is;
+      this.save();
+      const { text: text3, clashes } = await this.mergeText(top, oidOf(mine), oidOf(this.agreedOn(file)), oidOf(f.is), ["your version", "before", `${this.room.friend}'s version`]);
+      if (!clashes || clashes > 127)
+        return `The two versions of ${file} cannot be shown side by side, because it is not text or too much is different.`;
+      const rows = text3.toString().split("\n");
+      const isNear = /* @__PURE__ */ new Set();
+      let isInside = false;
+      rows.forEach((row, i) => {
+        if (row.startsWith("<<<<<<< "))
+          isInside = true;
+        if (isInside)
+          for (let k = i - 5; k <= i + 5; k++)
+            isNear.add(k);
+        if (row.startsWith(">>>>>>> "))
+          isInside = false;
+      });
+      return rows.flatMap((row, i) => isNear.has(i) ? [row] : isNear.has(i - 1) ? ["[...]"] : []).join("\n").slice(0, 6e4);
+    });
+  }
+  /** `edited`: the file here holds both now. `theirs`: the other version takes its place. */
+  async solve(file, use) {
+    await this.inTurn(async () => {
+      const f = await this.stuckOn(file);
+      const s = this.state;
+      if (f.shown !== f.is)
+        throw new Error(`${this.room.friend}'s side changed ${file} again. Look at both versions once more.`);
+      const before = /* @__PURE__ */ new Map([[file, this.signature(file)]]);
+      await this.head(s.top);
+      await this.look(s.top);
+      const own = path4.join(s.top, file);
+      const bytes = existsSync2(own) ? readFileSync2(own) : Buffer.alloc(0);
+      if (use === "edited" && /^(<<<<<<< your version|>>>>>>> .*'s version)\r?$/m.test(bytes.toString()))
+        throw new Error(`${file} still has the lines that mark both versions. Take them out first.`);
+      const copy = path4.join(this.newKept(), file);
+      const old = use === "theirs" ? bytes : await this.read(s.top, oidOf(f.is));
+      mkdirSync3(path4.dirname(copy), { recursive: true, mode: 448 });
+      writeFileSync3(copy, old, { mode: 384 });
+      if (use === "theirs" && (await this.put([{ file, to: f.is }], before)).size)
+        throw new Error(`${file} was changed just now. Try again.`);
+      this.room.note(`Both versions of ${cleanText(file)} are combined. ${use === "theirs" ? "Yours" : `${this.room.friend}'s`} from before is in ${path4.dirname(copy)}`);
+      this.agree(file, f.is, f.seq ?? 0, true);
+      delete s.stuck[file];
+      this.save();
+      this.room.moved();
+    });
+    this.poke(0);
+  }
+  async stuckOn(file) {
+    const f = this.state?.stuck[file];
+    if (!f || f.isBlocked)
+      throw new Error(`Nothing has to be combined in ${file} on this side.`);
+    if (!await this.withTree(this.state.top))
+      throw new Error("Live sync begins again now. Try again in a moment.");
+    return f;
+  }
+  // ---- commits that arrive
+  /** Whether commits are brought in by `adopt`, as files here are changed most of the time. */
+  get isOn() {
+    return this.room.isWanted;
+  }
+  /**
+   * Moves the branch from one commit to another. The files mostly have what it brings already, and then they stay as they are.
+   * Answers with the files that hold it up, or with null when it is done.
+   */
+  async adopt(top, from, to, unsaved, isQuick = false) {
+    return this.inTurn(async () => {
+      const { epoch } = this;
+      const { shared } = this.room;
+      if (!shared)
+        throw new Again();
+      const mark = await this.mark(top);
+      if (mark === null || this.whyNot(shared, mark))
+        throw new Again();
+      this.load(shared);
+      const isKnown = this.state !== null && await this.withTree(top);
+      if (!isKnown) {
+        this.state ??= { id: "", top, branch: shared.branch, base: from, seq: 0, agreed: {}, asked: {}, stuck: {} };
+      }
+      try {
+        const changes = await list(top, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", from, to);
+        const plain = [];
+        const others = [];
+        for (let i = 0; i + 1 < changes.length; i += 2) {
+          const [oldMode, newMode, oldOid, newOid] = changes[i].slice(1).split(" ");
+          const file = changes[i + 1];
+          const versionOf = (mode, oid2) => mode === "000000" ? NONE : `${oid2}${mode === "100755" ? "x" : ""}`;
+          const isPlain = [oldMode, newMode].every((m) => m === "000000" || m.startsWith("100"));
+          if (isPlain && isSynced(file))
+            plain.push({ file, old: versionOf(oldMode, oldOid), now: versionOf(newMode, newOid) });
+          else
+            others.push(file);
+        }
+        const before = new Map(plain.map((p) => [p.file, this.signature(p.file)]));
+        await this.look(top);
+        const filtered = new Set(await this.filtered(top, plain.map((p) => p.file)));
+        const inWay = [];
+        const toWrite = [];
+        for (const { file, old, now } of plain) {
+          if (filtered.has(file) || this.skipped.has(file)) {
+            others.push(file);
+            continue;
+          }
+          const mine = this.mine.get(file) ?? NONE;
+          if (mine === now && !this.young.has(file))
+            continue;
+          const agreed = this.state.agreed[file];
+          if (this.young.has(file))
+            inWay.push(file);
+          else if (agreed && !this.state.stuck[file] && (agreed.is === now || agreed.past.includes(now)))
+            continue;
+          else if (mine === old) {
+            if (mine === NONE && lstatSync(path4.join(top, file), { throwIfNoEntry: false }))
+              inWay.push(file);
+            else
+              toWrite.push(file);
+          } else if (await this.combined(top, old, mine, now) !== mine)
+            inWay.push(file);
+        }
+        inWay.push(...await unsaved(others));
+        if (inWay.length)
+          return inWay;
+        if (epoch !== this.epoch || await this.mark(top) !== mark || toWrite.some((f) => before.get(f) !== this.signature(f)))
+          throw new Again();
+        await git(top, ...QUIETLY, "read-tree", "-i", "-m", from, to).catch((error) => {
+          throw new Staged(error.message);
+        });
+        const gone = new Set(await list(top, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--name-only", "--diff-filter=D", from, to));
+        const writes = [...toWrite, ...others];
+        for (const file of writes.filter((f) => gone.has(f))) {
+          rmSync(path4.join(top, file), { force: true });
+          this.emptied(path4.dirname(path4.join(top, file)), top);
+        }
+        const written = writes.filter((f) => !gone.has(f));
+        if (written.length)
+          await gitWith(top, { input: written.join("\0") + "\0" }, ...QUIETLY, "checkout-index", "-q", "-f", "-u", "-z", "--stdin");
+        await git(top, "update-ref", "-m", isQuick ? "duomorph: fast-forward" : "duomorph: combine", "HEAD", to, from);
+        await gitWith(top, { isFine: () => true }, ...QUIETLY, "update-index", "-q", "--refresh");
+        return null;
+      } finally {
+        if (!isKnown)
+          this.state = null;
+      }
+    }).finally(() => this.poke());
+  }
+  /** Whether the files here hold what both sides made of these, with nothing left to combine or on its way. */
+  isInStep(files) {
+    return this.isLive && !this.why && !this.inbox.length && files.every((f) => isSynced(f) && !this.skipped.has(f) && !this.young.has(f) && !this.state.stuck[f] && (this.mine.get(f) ?? NONE) === this.agreedOn(f));
+  }
+  /** A tree with the files as they are here, on top of the merge git made of the rest. */
+  async treeWith(top, commit, files) {
+    const index = path4.join(this.own, "index-merge");
+    const env = { GIT_INDEX_FILE: index };
+    const zero = "0".repeat(this.gitFolder.oidLength);
+    try {
+      await gitWith(top, { env }, "read-tree", commit);
+      for (const file of files) {
+        const is = this.mine.get(file) ?? NONE;
+        const oid2 = is && (await gitWith(top, { env, input: await this.read(top, oidOf(is)) }, "hash-object", "-w", "--stdin")).toString().trim();
+        await gitWith(top, { env, input: `${is ? modeOf(is) : "0"} ${oid2 || zero}	${file}\0` }, "update-index", "-z", "--index-info");
+      }
+      return (await gitWith(top, { env }, "write-tree")).toString().trim();
+    } finally {
+      rmSync(index, { force: true });
+    }
+  }
+};
+var Staged = class extends Error {
+};
+var isAgain = (error) => error instanceof Again;
+
+// packages/daemon/dist/share.js
 var MAX_PACK = 100 << 20;
 var WINDOW = 4;
 var PATIENCE_MS = 2e4;
+var LAG_MS = 15e3;
 var PERSONAL = /^(desktop|documents|downloads|pictures|music|movies|videos|public|library|appdata|onedrive.*|icloud.*|dropbox|google drive)$/i;
 var PRIVATE_LINES = [".env", ".env.*", "!.env.example", "!.env.sample", "!.env.template", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore"];
 var MADE_AGAIN = ["node_modules/", ".venv/", "venv/", "__pycache__/", ".DS_Store", "Thumbs.db"];
 var PRIVATE = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|jks|keystore))$/i;
 var SENSITIVE = /(^|\/)(\.env[^/]*|\.git|\.ssh|\.aws|\.npmrc|\.netrc|\.pypirc|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential|password|token)[^/]*)(\/|$)/i;
 var QUIETLY = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "merge.autoStash=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
-var samePlace = (a, b) => path4.relative(a, b) === "";
+var samePlace = (a, b) => path5.relative(a, b) === "";
 var size = (bytes) => bytes < 1 << 20 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1 << 20)).toFixed(1)} MB`;
-var few = (names) => names.length > 4 ? `${names.slice(0, 4).join(", ")} and ${names.length - 4} more` : names.join(", ");
+var few2 = (names) => names.length > 4 ? `${names.slice(0, 4).join(", ")} and ${names.length - 4} more` : names.join(", ");
 var refOf = (branch) => `refs/remotes/duomorph/${branch}`;
 function folderName(name) {
   const plain = cleanText(name).normalize("NFC").replace(/[^\p{L}\p{N} ._-]/gu, "-").replace(/^[. -]+|[. ]+$/g, "").slice(0, 60).replace(/[. ]+$/, "");
@@ -1002,6 +2227,7 @@ var Share = class {
   waiting = null;
   told = "";
   isRetrying = false;
+  lag = { of: "", since: 0 };
   held = /* @__PURE__ */ new Set();
   line = Promise.resolve();
   constructor(dir, room, home = homedir2()) {
@@ -1014,14 +2240,14 @@ var Share = class {
     return this.room.file?.shared ?? null;
   }
   get folder() {
-    return path4.join(this.dir, "packs");
+    return path5.join(this.dir, "packs");
   }
   reset() {
     this.sending = this.getting = this.waiting = null;
     this.isMore = this.isWhole = false;
     this.told = "";
     this.held.clear();
-    rmSync(this.folder, { recursive: true, force: true });
+    rmSync2(this.folder, { recursive: true, force: true });
   }
   view() {
     const s = this.shared;
@@ -1039,8 +2265,8 @@ var Share = class {
   }
   /** Some people keep their whole home folder in git. That is no project, and folders in it are not a part of one. */
   isHome(top) {
-    const from = path4.relative(top, realpathSync2.native(this.home));
-    return !from.startsWith("..") && !path4.isAbsolute(from);
+    const from = path5.relative(top, realpathSync2.native(this.home));
+    return !from.startsWith("..") && !path5.isAbsolute(from);
   }
   /** One thing at a time in the project. */
   inTurn(run3) {
@@ -1056,27 +2282,27 @@ var Share = class {
       throw new Error("Git is not installed on this computer, and sharing needs it. Get it from git-scm.com, install it, then close Claude Code and open it again.");
     });
     const folder = realpathSync2.native(cwd);
-    const above = path4.dirname(folder);
+    const above = path5.dirname(folder);
     if (above === folder || this.isHome(folder))
       throw new Error("This would share your whole home folder. Open the folder of the project first.");
     const home = realpathSync2.native(this.home);
-    if (PERSONAL.test(path4.basename(folder)) && (samePlace(above, home) || PERSONAL.test(path4.basename(above))))
-      throw new Error(`This would share your whole ${path4.basename(folder)} folder. Open the folder of the project first.`);
-    for (let place = folder; place !== path4.dirname(place) && !this.isHome(place); place = path4.dirname(place)) {
-      if (existsSync2(path4.join(place, ".git")))
+    if (PERSONAL.test(path5.basename(folder)) && (samePlace(above, home) || PERSONAL.test(path5.basename(above))))
+      throw new Error(`This would share your whole ${path5.basename(folder)} folder. Open the folder of the project first.`);
+    for (let place = folder; place !== path5.dirname(place) && !this.isHome(place); place = path5.dirname(place)) {
+      if (existsSync3(path5.join(place, ".git")))
         throw new Error(`There is a git project in ${place}, but git cannot open it: ${await git(place, "status").then(() => "try again", (error) => error.message.split("\n")[0])}`);
     }
-    if (!readdirSync(folder).length)
+    if (!readdirSync2(folder).length)
       throw new Error("This folder is empty, so there is nothing to share yet.");
-    const ignore = path4.join(folder, ".gitignore");
-    const isIgnoreMade = !existsSync2(ignore);
+    const ignore = path5.join(folder, ".gitignore");
+    const isIgnoreMade = !existsSync3(ignore);
     try {
       await git(folder, "init", "-q");
       await git(folder, "symbolic-ref", "HEAD", "refs/heads/main");
       if (isIgnoreMade)
-        writeFileSync3(ignore, [...MADE_AGAIN, ...PRIVATE_LINES, ""].join("\n"));
-      mkdirSync3(path4.join(folder, ".git", "info"), { recursive: true });
-      appendFileSync(path4.join(folder, ".git", "info", "exclude"), `
+        writeFileSync4(ignore, [...MADE_AGAIN, ...PRIVATE_LINES, ""].join("\n"));
+      mkdirSync4(path5.join(folder, ".git", "info"), { recursive: true });
+      appendFileSync(path5.join(folder, ".git", "info", "exclude"), `
 ${PRIVATE_LINES.join("\n")}
 `);
       const files = await list(folder, "ls-files", "--others", "--exclude-standard", "-z");
@@ -1085,7 +2311,7 @@ ${PRIVATE_LINES.join("\n")}
         throw new Error(`There is another git project inside this folder, in ${inner.slice(0, -1)}. Open that one, or a folder without one in it.`);
       if (files.every((f) => f === ".gitignore"))
         throw new Error("There is nothing here to share, only files that look private or are made again by themselves.");
-      const bytes = files.reduce((sum, f) => sum + (lstatSync(path4.join(folder, f), { throwIfNoEntry: false })?.size ?? 0), 0);
+      const bytes = files.reduce((sum, f) => sum + (lstatSync2(path5.join(folder, f), { throwIfNoEntry: false })?.size ?? 0), 0);
       if (bytes > MAX_PACK)
         throw new Error(tooBig(bytes));
       await this.nameFor(folder);
@@ -1093,9 +2319,9 @@ ${PRIVATE_LINES.join("\n")}
       await gitSlow(folder, ...QUIETLY, "commit", "-q", "--no-verify", "-m", "Start");
       return files.length;
     } catch (error) {
-      rmSync(path4.join(folder, ".git"), { recursive: true, force: true });
+      rmSync2(path5.join(folder, ".git"), { recursive: true, force: true });
       if (isIgnoreMade)
-        rmSync(ignore, { force: true });
+        rmSync2(ignore, { force: true });
       throw error;
     }
   }
@@ -1133,13 +2359,14 @@ ${PRIVATE_LINES.join("\n")}
     if (!isSame)
       this.dropSending();
     this.isMore = true;
-    const name = isSame ? before.name : folderName(path4.basename(top));
+    const name = isSame ? before.name : folderName(path5.basename(top));
     f.shared = { name, top, branch, theirs: isSame ? before.theirs : "", isDue: true };
     f.isShareOff = false;
     this.waiting = null;
     this.room.save();
     const [status2, files] = [await list(top, "status", "--porcelain", "-z"), await list(top, "ls-files", "-z")];
     void this.send();
+    this.room.sync.poke(0);
     return { name, branch, bytes, changed: status2.length, secrets: files.filter((p) => PRIVATE.test(p) || made > 0 && SENSITIVE.test(p) && !/\.env\.(example|sample|template)$/i.test(p)), made };
   }
   /** This side stops giving and taking. Both copies stay as they are. */
@@ -1166,6 +2393,7 @@ ${PRIVATE_LINES.join("\n")}
     s.isDue = true;
     this.isMore = true;
     this.room.save();
+    this.room.sync.poke();
     void this.send();
   }
   /** The connection is there again, or the person no longer pauses. */
@@ -1186,7 +2414,7 @@ ${PRIVATE_LINES.join("\n")}
   }
   dropSending() {
     if (this.sending)
-      rmSync(this.sending.file, { force: true });
+      rmSync2(this.sending.file, { force: true });
     this.sending = null;
     this.isMore = false;
   }
@@ -1212,21 +2440,21 @@ ${PRIVATE_LINES.join("\n")}
       throw new Error(`The branch ${s.branch} is not in ${s.top} any more.`);
     const not = known.map((c) => `^${c}`);
     const isNews = (await lines(s.top, "rev-list", "--max-count=1", head, ...not)).length > 0;
-    const id2 = randomUUID3();
-    mkdirSync3(this.folder, { recursive: true, mode: 448 });
-    const file = path4.join(this.folder, id2);
+    const id2 = randomUUID4();
+    mkdirSync4(this.folder, { recursive: true, mode: 448 });
+    const file = path5.join(this.folder, id2);
     if (isNews) {
       await gitSlow(s.top, "bundle", "create", "-q", file, ref, ...not);
       head = (await lines(s.top, "bundle", "list-heads", file))[0].split(" ")[0];
     }
-    const bytes = isNews ? statSync(file).size : 0;
+    const bytes = isNews ? statSync2(file).size : 0;
     if (bytes > MAX_PACK) {
-      rmSync(file, { force: true });
+      rmSync2(file, { force: true });
       throw new Error(tooBig(bytes));
     }
-    const hash2 = createHash3("sha256").update(isNews ? readFileSync2(file) : "").digest("hex");
+    const hash2 = createHash4("sha256").update(isNews ? readFileSync3(file) : "").digest("hex");
     if (this.shared !== s)
-      return rmSync(file, { force: true });
+      return rmSync2(file, { force: true });
     const offer = {
       id: id2,
       name: s.name,
@@ -1329,7 +2557,7 @@ ${commits.join("\n")}`);
   dropGetting() {
     if (!this.getting)
       return;
-    rmSync(this.getting.file, { force: true });
+    rmSync2(this.getting.file, { force: true });
     this.getting = null;
     this.room.moved();
   }
@@ -1352,9 +2580,9 @@ ${commits.join("\n")}`);
       return this.taken(offer, top, null);
     if (!offer.size || !top && offer.isPart)
       return this.answer(offer.id, "part");
-    mkdirSync3(this.folder, { recursive: true, mode: 448 });
-    const file = path4.join(this.folder, `in-${randomUUID3()}`);
-    this.getting = { offer, top, file, at: 0, asked: 0, hash: createHash3("sha256") };
+    mkdirSync4(this.folder, { recursive: true, mode: 448 });
+    const file = path5.join(this.folder, `in-${randomUUID4()}`);
+    this.getting = { offer, top, file, at: 0, asked: 0, hash: createHash4("sha256") };
     if (!top)
       this.room.note(`${this.room.friend} is sending you the project ${folderName(offer.name)} (${size(offer.size)}).`);
     this.ask();
@@ -1399,8 +2627,8 @@ ${commits.join("\n")}`);
   async copyOf(offer) {
     const f = this.room.file;
     const name = folderName(offer.name);
-    for (const place of [f.shared?.top, f.cwd, path4.join(f.cwd, name), path4.join(this.home, "duomorph", name)]) {
-      const repo = place && existsSync2(place) ? await findRepo(place) : null;
+    for (const place of [f.shared?.top, f.cwd, path5.join(f.cwd, name), path5.join(this.home, "duomorph", name)]) {
+      const repo = place && existsSync3(place) ? await findRepo(place) : null;
       if (repo && (await projectIds(repo.top)).some((id2) => offer.ids.includes(id2)))
         return repo.top;
     }
@@ -1409,12 +2637,12 @@ ${commits.join("\n")}`);
   /** Where a new copy goes: in the folder the session is in, so that Claude can work there at once. */
   newPlace(name) {
     const f = this.room.file;
-    if (!f.guard && existsSync2(f.cwd) && readdirSync(f.cwd).length === 0)
+    if (!f.guard && existsSync3(f.cwd) && readdirSync2(f.cwd).length === 0)
       return f.cwd;
-    const base = f.repo && !this.isHome(f.repo.top) || !existsSync2(f.cwd) ? path4.join(this.home, "duomorph") : f.cwd;
+    const base = f.repo && !this.isHome(f.repo.top) || !existsSync3(f.cwd) ? path5.join(this.home, "duomorph") : f.cwd;
     for (let i = 1; ; i++) {
-      const place = path4.join(base, i === 1 ? name : `${name}-${i}`);
-      if (!existsSync2(place))
+      const place = path5.join(base, i === 1 ? name : `${name}-${i}`);
+      if (!existsSync3(place))
         return place;
     }
   }
@@ -1427,15 +2655,15 @@ ${commits.join("\n")}`);
     const isMade = !top;
     if (!top) {
       top = this.newPlace(folderName(offer.name));
-      const isFolderMade = !existsSync2(top);
+      const isFolderMade = !existsSync3(top);
       try {
-        mkdirSync3(top, { recursive: true });
+        mkdirSync4(top, { recursive: true });
         await git(top, "init", "-q");
         await git(top, "symbolic-ref", "HEAD", `refs/heads/${offer.branch}`);
         await this.fetch(top, pack, offer);
         await this.nameFor(top);
       } catch (error) {
-        rmSync(isFolderMade ? top : path4.join(top, ".git"), { recursive: true, force: true });
+        rmSync2(isFolderMade ? top : path5.join(top, ".git"), { recursive: true, force: true });
         throw error;
       }
       top = (await findRepo(top)).top;
@@ -1457,6 +2685,7 @@ ${commits.join("\n")}`);
     this.room.save();
     this.answer(offer.id, "ok");
     await this.apply(isMade || !isSame);
+    this.room.sync.poke(0);
     await this.room.look();
   }
   async fetch(top, pack, offer) {
@@ -1539,17 +2768,19 @@ ${commits.join("\n")}`);
     }
     if (now !== branch)
       return this.wait(`New commits from ${friend}'s side wait, because ${name} is not on the branch ${branch} here.`);
-    if (this.room.isBusy || ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"].some((n) => existsSync2(path4.join(gitFolder, n))))
+    if (this.room.isBusy || ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"].some((n) => existsSync3(path5.join(gitFolder, n))))
       return this.wait("");
     if (!isBehind && f.role === "guest") {
       if (s.theirs !== mine)
         this.due();
       return this.wait("");
     }
+    if (this.room.sync.isOn && mine !== UNBORN)
+      return this.applyLive(mine, theirs, isBehind, isFirst);
     const incoming = mine === UNBORN ? await list(top, "ls-tree", "-r", "--name-only", "-z", theirs) : await list(top, "diff", "--name-only", "--no-renames", "-z", `${mine}...${theirs}`);
     const inWay = await this.unsaved(top, mine, theirs, incoming);
     if (inWay.length) {
-      return this.wait(`New commits from ${friend}'s side wait, because you have changes in ${few(inWay)} that are not committed. They come in by themselves once those are committed or gone.`, `${theirs} ${inWay}`);
+      return this.wait(`New commits from ${friend}'s side wait, because you have changes in ${few2(inWay)} that are not committed. They come in by themselves once those are committed or gone.`, `${theirs} ${inWay}`);
     }
     if (isBehind) {
       try {
@@ -1557,23 +2788,14 @@ ${commits.join("\n")}`);
       } catch (error) {
         return this.wait(`New commits from ${friend}'s side wait: ${error.message.split("\n")[0]}`, theirs);
       }
-      const news = mine === UNBORN ? [] : await lines(top, "log", "--no-merges", "--format=%s", `${mine}..${theirs}`);
-      this.waiting = null;
-      if (isFirst) {
-        const from = path4.relative(existsSync2(f.cwd) ? realpathSync2.native(f.cwd) : f.cwd, top);
-        const isHere = from === "";
-        const isInside = !from.startsWith("..") && !path4.isAbsolute(from);
-        this.room.note(`The project ${name} is ${isHere ? "in this folder" : `in ${top}`} now.${isHere || isInside ? "" : " To work on it, open that folder in Claude Code and type /room here."} Commits both Claudes agree on go to the other copy by themselves.`);
-      } else if (news.length)
-        this.room.note(`Your copy has ${news.length === 1 ? `"${cleanText(news[0]).slice(0, 100)}"` : `${news.length} new commits`} from ${friend}'s side now.`);
-      return this.room.save();
+      return this.applied(mine, theirs, isFirst);
     }
     if ((await list(top, "diff", "--cached", "--name-only", "-z")).length)
       return this.wait(`New commits from ${friend}'s side wait until what is staged here is committed.`, `${theirs} staged`);
     const { isClean, files } = await mergeOf(top, mine, theirs);
     if (!isClean) {
       const isNew = this.told !== `${mine} ${theirs}`;
-      this.wait(`You and ${friend} changed the same places${files.length ? ` in ${few(files)}` : ""}, so your Claude has to combine the two versions.`, `${mine} ${theirs}`);
+      this.wait(`You and ${friend} changed the same places${files.length ? ` in ${few2(files)}` : ""}, so your Claude has to combine the two versions.`, `${mine} ${theirs}`);
       if (isNew)
         this.room.combine(branch, files);
       return;
@@ -1589,6 +2811,72 @@ ${commits.join("\n")}`);
     this.room.note(`You and ${friend} both had new commits. They did not touch the same places, so they are combined now.`);
     this.due();
   }
+  /** The commits from the other side are in. */
+  async applied(mine, theirs, isFirst) {
+    const f = this.room.file;
+    const { friend } = this.room;
+    const { name, top } = this.shared;
+    const news = mine === UNBORN ? [] : await lines(top, "log", "--no-merges", "--format=%s", `${mine}..${theirs}`);
+    this.waiting = null;
+    if (isFirst) {
+      const from = path5.relative(existsSync3(f.cwd) ? realpathSync2.native(f.cwd) : f.cwd, top);
+      const isHere = from === "";
+      const isInside = !from.startsWith("..") && !path5.isAbsolute(from);
+      this.room.note(`The project ${name} is ${isHere ? "in this folder" : `in ${top}`} now.${isHere || isInside ? "" : " To work on it, open that folder in Claude Code and type /room here."} Commits both Claudes agree on go to the other copy by themselves.`);
+    } else if (news.length)
+      this.room.note(`Your copy has ${news.length === 1 ? `"${cleanText(news[0]).slice(0, 100)}"` : `${news.length} new commits`} from ${friend}'s side now.`);
+    this.room.save();
+  }
+  /**
+   * With live sync the files are changed most of the time, and mostly have what the commits bring already.
+   * So the branch moves under them, and a file that holds something else holds the commits up.
+   */
+  async applyLive(mine, theirs, isBehind, isFirst) {
+    const f = this.room.file;
+    const { friend, sync } = this.room;
+    const { top, branch } = this.shared;
+    let to = theirs;
+    let clashes = [];
+    if (!isBehind) {
+      const [tree, ...files] = (await gitWith(top, { isFine: (code) => code === 1 }, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", mine, theirs).catch(() => "")).toString().split("\0").filter(Boolean);
+      clashes = files;
+      if (!tree || clashes.some((p) => !isSynced(p))) {
+        const isNew = this.told !== `${mine} ${theirs}`;
+        this.wait(`You and ${friend} changed the same places${files.length ? ` in ${few2(files)}` : ""}, so your Claude has to combine the two versions.`, `${mine} ${theirs}`);
+        if (isNew)
+          this.room.combine(branch, files);
+        return;
+      }
+      if (clashes.length && !sync.isInStep(clashes))
+        return this.hold(`${mine} ${theirs}`, `New commits from ${friend}'s side wait until both sides have the same version of ${few2(clashes)}.`);
+      const who = await line(top, "config", "user.email").catch(() => "") ? [] : ["-c", `user.name=${f.name}`, "-c", "user.email=friend@duomorph.invalid"];
+      to = await line(top, ...QUIETLY, ...who, "commit-tree", clashes.length ? await sync.treeWith(top, tree, clashes) : tree, "-p", mine, "-p", theirs, "-m", `Combine the work of ${f.name} and ${friend}`);
+    }
+    try {
+      const inWay = await sync.adopt(top, mine, to, (files) => files.length ? this.unsaved(top, mine, to, files) : Promise.resolve([]), isBehind);
+      if (inWay?.length)
+        return this.hold(`${mine} ${theirs}`, `New commits from ${friend}'s side wait, because ${few2(inWay)} ${inWay.length === 1 ? "is" : "are"} different here and not committed. They come in by themselves once those are committed, combined or gone.`);
+    } catch (error) {
+      if (isAgain(error))
+        return this.wait("");
+      if (error instanceof Staged)
+        return this.hold(`${mine} ${theirs}`, `New commits from ${friend}'s side wait until what is staged here is committed.`);
+      throw error;
+    }
+    if (isBehind)
+      return this.applied(mine, theirs, isFirst);
+    if (!clashes.length)
+      f.approvedCommits.push(to);
+    this.waiting = null;
+    this.room.note(`You and ${friend} both had new commits. They are combined now${clashes.length ? `, with ${few2(clashes)} as ${clashes.length === 1 ? "it is" : "they are"} in both copies` : ""}.`);
+    this.due();
+  }
+  /** Says so only when it lasts. */
+  hold(of, words) {
+    if (this.lag.of !== of)
+      this.lag = { of, since: Date.now() };
+    this.wait(Date.now() - this.lag.since < LAG_MS ? "" : words, `${of} ${words}`);
+  }
   /** Files that would be overwritten and are not safe in a commit. Git itself would not mind the ones it was told to ignore. */
   async unsaved(top, mine, theirs, incoming) {
     const coming = new Set(incoming);
@@ -1598,8 +2886,8 @@ ${commits.join("\n")}`);
     ]);
     const tracked = new Set(old);
     const isThere = (file) => {
-      for (let p = file; p !== "."; p = path4.posix.dirname(p)) {
-        const found = lstatSync(path4.join(top, p), { throwIfNoEntry: false });
+      for (let p = file; p !== "."; p = path5.posix.dirname(p)) {
+        const found = lstatSync2(path5.join(top, p), { throwIfNoEntry: false });
         if (found)
           return (p === file || !found.isDirectory()) && !tracked.has(p);
       }
@@ -1621,9 +2909,9 @@ var BLIP_MS = 3e4;
 var CLOSED_MS = 2e4;
 var MAX_LIVE_PIECES = 5e3;
 var WINDOW2 = 4;
-var OPEN = { trust: true, guard: false, confirm: false, live: true };
-var SAFE = { trust: false, guard: true, confirm: true, live: false };
-var SWITCHES = ["sharing", "always", "live", "trust", "guard", "confirm"];
+var OPEN = { trust: true, guard: false, confirm: false, live: true, sync: true };
+var SAFE = { trust: false, guard: true, confirm: true, live: false, sync: false };
+var SWITCHES = ["sharing", "always", "live", "trust", "guard", "confirm", "sync"];
 var TOO_BIG = `This change is too big to review in one go (limit ${MAX_DIFF_BYTES / 1024} KB). Split it up.`;
 var isTooBig = (change2) => change2.diff.length > MAX_DIFF_BYTES || change2.files.length > 500;
 var deny = (reason2) => ({ action: "deny", reason: reason2 });
@@ -1633,7 +2921,7 @@ var overlaps = (a, b) => {
   return x === "." || y === "." || x === y || x.startsWith(y + "/") || y.startsWith(x + "/");
 };
 var RUNS_ITSELF = /(^|\/)(\.claude|\.mcp\.json|\.vscode|\.idea|\.husky|\.githooks|\.devcontainer|\.envrc|claude(\.local)?\.md|agents\.md)(\/|$)/i;
-var settingsFile = (dir) => path5.join(dir, "settings.json");
+var settingsFile = (dir) => path6.join(dir, "settings.json");
 var relayFor = (dir) => process.env.ROOM_RELAY || readJson(settingsFile(dir))?.relay || RELAY;
 async function needRelay(relay) {
   if (!await isRelay(relay))
@@ -1678,6 +2966,7 @@ var Room = class {
   watchers = /* @__PURE__ */ new Set();
   clock;
   share;
+  sync;
   pictures;
   /** Starts from the clock, so a restarted daemon never repeats a number the plugin has seen. */
   rev = Date.now();
@@ -1686,7 +2975,7 @@ var Room = class {
     this.approvalMs = approvalMs;
     this.blipMs = blipMs;
     this.closedMs = closedMs;
-    const identityFile = path5.join(dir, "identity.json");
+    const identityFile = path6.join(dir, "identity.json");
     const saved = readJson(identityFile);
     this.identity = saved ?? createIdentity();
     if (!saved)
@@ -1694,16 +2983,49 @@ var Room = class {
     this.file = readJson(this.roomFile);
     if (this.file && this.file.v !== 2) {
       this.file = null;
-      rmSync2(this.roomFile, { force: true });
+      rmSync3(this.roomFile, { force: true });
     }
+    this.sync = new Sync(() => path6.join(dir, "rooms", this.open.id.slice(0, 16)), this.syncHost());
     this.share = new Share(dir, this.shareHost(), home);
-    this.pictures = new Pictures(() => path5.join(dir, "rooms", this.open.id.slice(0, 16), "pictures"));
+    this.pictures = new Pictures(() => path6.join(dir, "rooms", this.open.id.slice(0, 16), "pictures"));
     this.clock = setInterval(() => {
       this.noticeClosed();
       this.noticeOpen();
       this.share.retry();
+      this.sync.tick();
     }, Math.min(5e3, closedMs));
     this.clock.unref();
+  }
+  syncHost() {
+    const room = this;
+    return {
+      get role() {
+        return room.file?.role ?? null;
+      },
+      get friend() {
+        return room.friend;
+      },
+      get shared() {
+        return room.file?.shared ?? null;
+      },
+      // What it brings can run by itself, such as settings of Claude Code, so it needs an open room.
+      get isWanted() {
+        const f = room.file;
+        return f !== null && f.sync !== false && f.sharing && f.trust && !f.guard;
+      },
+      get isLinked() {
+        return room.link !== null && room.file !== null && !room.file.isClosed;
+      },
+      get cwd() {
+        return room.open.cwd;
+      },
+      post: (type, payload) => room.post(type, payload),
+      note: (text3) => room.file && room.note(text3),
+      log: (kind, text3) => room.logSent(kind, text3),
+      moved: () => room.changed(),
+      settled: () => room.share.retry(),
+      clash: (files) => room.want({ kind: "clash", files }, "Your Claude has to combine them.")
+    };
   }
   shareHost() {
     const room = this;
@@ -1713,6 +3035,9 @@ var Room = class {
       },
       get friend() {
         return room.friend;
+      },
+      get sync() {
+        return room.sync;
       },
       get isLinked() {
         return room.link !== null && room.file !== null && !room.file.isClosed;
@@ -1748,7 +3073,7 @@ var Room = class {
   }
   // ---- life of a room
   get roomFile() {
-    return path5.join(this.dir, "room.json");
+    return path6.join(this.dir, "room.json");
   }
   get me() {
     return this.identity.publicKey;
@@ -1925,6 +3250,8 @@ var Room = class {
   }
   forget() {
     this.stop();
+    if (this.file)
+      this.sync.stop(true);
     this.file = null;
     this.share.reset();
     this.lock = null;
@@ -1937,11 +3264,12 @@ var Room = class {
     for (const map of [this.lives, this.outbox, this.received, this.proposals, this.reviews, this.tickets, this.asked])
       map.clear();
     this.pictures.reset();
-    rmSync2(this.roomFile, { force: true });
+    rmSync3(this.roomFile, { force: true });
     this.changed();
   }
   stop() {
     clearTimeout(this.lostTimer);
+    this.sync.stop();
     const place = this.place;
     this.place = null;
     this.link = null;
@@ -1976,6 +3304,7 @@ var Room = class {
         mail.isPosted = false;
       this.flow();
       this.shareState();
+      this.sync.linked();
       void this.tellProject().then(() => this.share.resume());
     },
     message: (link, message) => {
@@ -1995,6 +3324,7 @@ var Room = class {
       if (link !== this.link)
         return;
       this.link = null;
+      this.sync.linked();
       this.lostAt = Date.now();
       this.lostTimer = setTimeout(() => this.noticeAway(), this.blipMs);
       this.lostTimer.unref();
@@ -2071,13 +3401,14 @@ var Room = class {
     }
   }
   keep(name, entry) {
-    const folder = path5.join(this.dir, "rooms", this.open.id.slice(0, 16));
-    mkdirSync4(folder, { recursive: true, mode: 448 });
-    appendFileSync2(path5.join(folder, `${name}.jsonl`), JSON.stringify({ at: Date.now(), ...entry }) + "\n", { mode: 384 });
+    const folder = path6.join(this.dir, "rooms", this.open.id.slice(0, 16));
+    mkdirSync5(folder, { recursive: true, mode: 448 });
+    appendFileSync2(path6.join(folder, `${name}.jsonl`), JSON.stringify({ at: Date.now(), ...entry }) + "\n", { mode: 384 });
   }
   /** Written with every send that carries words or code: the exact text, never a summary. */
   logSent(kind, text3) {
-    this.sent = [...this.sent, { at: Date.now(), kind, text: text3 }].slice(-30);
+    const old = kind === "live sync" && this.sent.at(-1)?.kind === kind ? this.sent.slice(0, -1) : this.sent;
+    this.sent = [...old, { at: Date.now(), kind, text: text3 }].slice(-30);
     this.keep("sent", { kind, text: text3 });
   }
   push(news) {
@@ -2148,6 +3479,7 @@ var Room = class {
     this.save();
     if (name === "sharing" && value)
       this.share.resume();
+    this.sync.poke(0);
   }
   setTurns(value) {
     if (!Number.isSafeInteger(value) || value < 0 || value > 1e3)
@@ -2158,6 +3490,7 @@ var Room = class {
   safe(value) {
     Object.assign(this.open, value ? SAFE : OPEN);
     this.save();
+    this.sync.poke(0);
   }
   notPaused() {
     if (!this.open.sharing)
@@ -2166,6 +3499,8 @@ var Room = class {
   receive(message) {
     const f = this.file;
     const peer = f.peer;
+    if (this.sync.receive(message.type, message.payload))
+      return;
     switch (message.type) {
       case "ack":
         this.outbox.delete(message.payload.id);
@@ -2349,7 +3684,18 @@ var Room = class {
     if (f.isClosed)
       throw new Error(`${this.friend} left the room.`);
     this.notPaused();
-    return { ...await this.share.begin(cwd), isOnline: this.link !== null };
+    return { ...await this.share.begin(cwd), isOnline: this.link !== null, isSyncOn: this.sync.isOn };
+  }
+  /** Without `use`, both versions of a file that live sync could not combine. */
+  async clash(cwd, file, use) {
+    const top = this.open.shared?.top;
+    const name = top && (this.sync.view().clashes.includes(file) ? file : repoPath(top, cwd, file));
+    if (!name)
+      throw new Error("That file is not in the shared project.");
+    if (!use)
+      return { text: await this.sync.clashText(name) };
+    await this.sync.solve(name, use);
+    return {};
   }
   // ---- claims and the push lock: the host decides, the guest asks
   get claims() {
@@ -2400,6 +3746,10 @@ var Room = class {
       this.replies.set(id2, done);
     });
   }
+  /** With live sync the friend may be at work in the same file. Only what is staged is reviewed, and only that is committed. */
+  async editedSince(top, files) {
+    return this.sync.isOn && this.open.shared ? [] : editedSinceStaged(top, files);
+  }
   async claim(cwd, files, release) {
     const repo = await this.needRoomRepo(cwd);
     const paths2 = files.map((f) => {
@@ -2429,7 +3779,7 @@ var Room = class {
       change2 = await stagedChange(repo.top);
       if (change2.files.length === 0)
         throw new Error("Nothing is staged. Stage the files first with git add.");
-      const edited = await editedSinceStaged(repo.top, change2.files);
+      const edited = await this.editedSince(repo.top, change2.files);
       if (edited.length)
         throw new Error(`Changed since they were staged: ${edited.join(", ")}. Stage them again first.`);
     } else {
@@ -2511,7 +3861,7 @@ ${diffText}`);
     const mine = this.file.repo;
     const repo = await findRepo(cwd);
     if (repo?.common !== mine.common) {
-      const reaches = command.toLowerCase().includes(path5.basename(mine.top).toLowerCase());
+      const reaches = command.toLowerCase().includes(path6.basename(mine.top).toLowerCase());
       const elsewhere = readGitCommand(command);
       return reaches && elsewhere.kind === "refuse" ? deny(`That reaches into the room's repository. ${elsewhere.reason}`) : { action: "pass" };
     }
@@ -2529,7 +3879,7 @@ ${diffText}`);
       const blocked2 = this.claimedByPeer(change3.files);
       if (blocked2)
         return deny(blocked2);
-      const edited = await editedSinceStaged(top, change3.files);
+      const edited = await this.editedSince(top, change3.files);
       if (edited.length)
         return deny(`Changed since they were staged: ${edited.join(", ")}. Stage them and call propose_commit again.`);
       const p2 = this.approvalFor("commit", change3);
@@ -2577,7 +3927,7 @@ ${diffText}`);
     const verdict = await this.judge(cwd, command);
     if (verdict.action !== "ok")
       return verdict;
-    const ticket = randomUUID4();
+    const ticket = randomUUID5();
     this.tickets.set(ticket, verdict.ticket);
     return { action: "confirm", ticket, summary: verdict.summary, needsPerson: this.open.confirm !== false, ...verdict.diffText !== void 0 && { diffText: verdict.diffText } };
   }
@@ -2730,7 +4080,7 @@ ${diffText}`);
     const mine = this.file.repo;
     const repo = await findRepo(mine.top);
     const p = repo && repoPath(repo.top, cwd, file);
-    const here = p ?? await findRepo(path5.dirname(path5.resolve(cwd, file))).then((r) => r?.common === mine.common ? repoPath(r.top, cwd, file) : null);
+    const here = p ?? await findRepo(path6.dirname(path6.resolve(cwd, file))).then((r) => r?.common === mine.common ? repoPath(r.top, cwd, file) : null);
     const blocked = here ? this.claimedByPeer([here]) : null;
     return { ok: !blocked, reason: blocked ?? "" };
   }
@@ -2784,6 +4134,7 @@ ${diffText}`);
         repo: f.repo?.top ?? null,
         isSameProject: this.isSameProject,
         shared: this.share.view(),
+        sync: f.shared ? { isOn: this.sync.isOn, ...this.sync.view() } : null,
         sharing: f.sharing,
         always: f.always,
         live: f.live,
@@ -2808,7 +4159,7 @@ ${diffText}`);
     this.pictures.show(name);
   }
   sentLog() {
-    return { sent: this.sent, folder: path5.join(this.dir, "rooms", this.open.id.slice(0, 16)) };
+    return { sent: this.sent, folder: path6.join(this.dir, "rooms", this.open.id.slice(0, 16)) };
   }
 };
 var slugOf = (name) => /[\p{L}\p{N}]+/u.exec(name.normalize("NFKC"))?.[0].toLowerCase() ?? "friend";
@@ -2820,7 +4171,7 @@ var ticketRemote = (command) => {
 var list2 = (files) => files.length > 5 ? `${files.slice(0, 5).join(", ")} and ${files.length - 5} more` : files.join(", ");
 
 // packages/daemon/dist/api.js
-var apiFile = (dir) => path6.join(dir, "api.json");
+var apiFile = (dir) => path7.join(dir, "api.json");
 var text2 = (args, name) => {
   const value = args[name];
   if (typeof value !== "string" || !value)
@@ -2855,6 +4206,7 @@ var routes = (room, stop) => ({
   shown: (a) => room.shown(Number(a.n)),
   live: (a) => room.live(text2(a, "turn"), Number(a.from) || 0, Number(a.ms) || 0),
   share: (a) => room.shareProject(text2(a, "cwd"), a.isOn !== false),
+  clash: (a) => room.clash(text2(a, "cwd"), text2(a, "file"), a.use === void 0 ? void 0 : oneOf2(a, "use", "edited", "theirs")),
   allow: () => ({ count: room.allow() }),
   sent: () => room.sentLog(),
   "review-text": (a) => room.reviewText(text2(a, "id")),
@@ -2881,7 +4233,7 @@ async function serveApi(room, dir, onStop) {
   let port = 0;
   let lastUsed = Date.now();
   const stop = () => {
-    rmSync3(apiFile(dir), { force: true });
+    rmSync4(apiFile(dir), { force: true });
     setTimeout(onStop, 50);
   };
   const handlers = routes(room, stop);
@@ -3011,7 +4363,7 @@ async function run2(dir) {
   room.start();
   setInterval(() => {
     const idle = Date.now() - api.lastUsed();
-    if (idle > (existsSync3(path7.join(dir, "room.json")) ? 12 * HOUR : HOUR / 6))
+    if (idle > (existsSync4(path8.join(dir, "room.json")) ? 12 * HOUR : HOUR / 6))
       quit();
   }, 6e4);
 }
@@ -3052,15 +4404,15 @@ async function status(info) {
 }
 async function main() {
   const [command = "help", ...rest] = process.argv.slice(2);
-  const dir = path7.resolve(dataDir());
+  const dir = path8.resolve(dataDir());
   const cwd = process.cwd();
   switch (command) {
     case "run":
       return run2(dir);
     // Used by the plugin. Starts nothing when there is no room and none is asked for.
     case "up": {
-      const roomFile = path7.join(dir, "room.json");
-      const info = rest[0] === "--if-room" && !existsSync3(roomFile) ? null : await up(dir);
+      const roomFile = path8.join(dir, "room.json");
+      const info = rest[0] === "--if-room" && !existsSync4(roomFile) ? null : await up(dir);
       return console.log(JSON.stringify({ roomFile, version: VERSION, info }));
     }
     case "create": {
@@ -3084,7 +4436,7 @@ ${OPEN_NOTE}
 Type /room here in Claude Code to bring the room there.`);
     }
     case "status":
-      return existsSync3(path7.join(dir, "room.json")) ? status(await up(dir)) : console.log("No room is open.");
+      return existsSync4(path8.join(dir, "room.json")) ? status(await up(dir)) : console.log("No room is open.");
     case "relay":
       await callApi(await up(dir), "relay", { address: rest[0] ?? "" });
       return console.log("Rooms you create now use this relay.");

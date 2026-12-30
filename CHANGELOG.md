@@ -2,6 +2,11 @@
 
 All packages and the plugin share one version. This project follows [semantic versioning](https://semver.org).
 
+## 0.5.0 (early version, not on npm)
+
+- Live sync: in a shared project, a file one of you saves shows up in the other copy within a second or two, without a commit. Changes in different places of one file are combined by themselves. When both changed the same lines, each keeps their own version until a Claude has combined them. Work done offline catches up later. `/room sync off` turns it off. Both sides need this version.
+- Commits that arrive no longer wait for files you are still changing, as long as live sync has brought both copies together already.
+
 ## 0.4.2 (early version, not on npm)
 
 - Node.js 18 or newer is enough. Before, it had to be 22.14 or newer.

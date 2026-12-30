@@ -9,7 +9,7 @@ Claude Code + plugin  --127.0.0.1-->  daemon  ==encrypted==>  relay  <==encrypte
             Yassin's computer                                                                 Omar's computer
 ```
 
-- The **plugin** is a Claude Code mod. It turns the thread into the group chat, adds `/room` and four tools, and hooks prompts, turns and tool calls. It decides who is called, and holds no other rules.
+- The **plugin** is a Claude Code mod. It turns the thread into the group chat, adds `/room` and six tools, and hooks prompts, turns and tool calls. It decides who is called, and holds no other rules.
 - The **daemon** holds the rules: identity, room, claims, approvals and the connection. It is one process per computer.
 - The **protocol** package is what the two daemons say to each other. It is separate so that other tools can speak it.
 - The **relay** joins two connections that ask for the same room, and knows nothing else.
@@ -68,7 +68,7 @@ Claude Code + plugin  --127.0.0.1-->  daemon  ==encrypted==>  relay  <==encrypte
 
 ### Sharing a project
 
-**Commits travel as git bundles, not files.** Git already knows what the other side lacks, and checks what arrives. A sync of loose files would have to invent both, and would carry work nobody has finished.
+**Commits travel as git bundles, not files.** Git already knows what the other side lacks, and checks what arrives. Unfinished work travels separately, as described under live sync.
 
 **The receiver asks for each piece.** At most four pieces of 512 KB are on their way. So the relay never holds much, and after a lost connection the transfer goes on from where it was.
 
@@ -83,6 +83,32 @@ Claude Code + plugin  --127.0.0.1-->  daemon  ==encrypted==>  relay  <==encrypte
 **Hooks do not run for what the room does by itself,** and no signature is asked for. Nobody is there to answer.
 
 **A plugin cannot move a session to another folder.** So the copy goes into the folder the session is in when that is empty. Otherwise the person has to open the new one.
+
+### Live sync
+
+What is saved in the shared project on one side appears on the other within a second or two, without a commit.
+
+**Approaches considered.** (1) Send whole files and let the newest win: simple, and it loses work. (2) Run a ready-made tool such as Syncthing or Mutagen: another program to install, and it knows nothing of commits. (3) Merge file by file from the last version both sides had, with git's own tools. The third was chosen: nothing to install, line endings and ignored files behave as git users expect, and two people can work in one file.
+
+**The host keeps the order.** For each file there is one *agreed* version. Only the host moves it on, and numbers each step.
+
+- The host sees a change of its own: it is agreed at once, and goes to the guest as `sync.set`.
+- The guest sees a change of its own: it asks with `sync.ask`, naming the agreed version it started from. The host takes it when that is still the one and its own file holds exactly that, and answers with `sync.set`. If not, a `sync.set` with the host's version is on its way, and the guest merges that first and asks again. There is one open question per file at a time.
+- Only the guest merges, so that two merges of the same thing never meet. It does so three ways: agreed version, own file, the host's file. An edit wins over a deletion.
+- After a lost connection the guest says up to which number it has everything (`sync.open`), and gets the newest version of each file after that. When the two do not know each other's numbers, both start from a commit they share.
+- Only names and hashes are announced. The receiver asks for the contents piece by piece, so little is on its way at once. Only contents that were announced are given.
+
+**A clash is found by the guest, and changes neither file.** The file then stays as it is on both sides, outside the sync, until a Claude or a person has combined it. The guest's Claude is asked when the clash is still there after some seconds. It sees both versions with `combine_file` and says there when it is done. The version that goes away is kept.
+
+**Git reads and writes the files.** An index and an object folder of the room's own, in `~/.duomorph`, show what changed. So the project's index and objects are not touched, and Windows and Mac line endings are handled as in any commit.
+
+**A file is replaced only if it is still what was read.** It is compared just before the new version is moved into place. When the other side takes back work that was never committed, or deletes such a file, a copy is kept in the room's folder and the chat says where.
+
+**It stops by itself** when a side is on another branch or in the middle of a merge or rebase, and goes on afterwards. More than 1000 changed files at once are held back, because that is nearly always something a tool has made.
+
+**Commits then move only the branch and the index.** The files are there already. For each file a commit brings, the version in it must be one this copy already had or contains. For that, each agreed version carries the ones it grew out of. If not, the commit waits, as without live sync.
+
+**Not included:** what git ignores, private files such as `.env`, dependencies such as `node_modules`, links, submodules, Git LFS contents, and files over 10 MB. They go with commits, if at all.
 
 ## Left out on purpose
 

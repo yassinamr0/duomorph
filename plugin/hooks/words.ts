@@ -50,7 +50,8 @@ ${table('Talking', [
 
 ${table('Sharing a project', [
   ['/room share', 'Gives your friend a copy of this folder, and keeps both copies the same'],
-  ['/room share off', 'Stops that. Both of you keep your copy'],
+  ['/room sync off', 'Only commits go over, and not every file you save'],
+  ['/room share off', 'Stops sharing. Both of you keep your copy'],
 ])}
 
 ${table('Settings', [
@@ -122,6 +123,7 @@ export function doing(e: { tool: string } & Record<string, any>): string | null 
     case 'Task': return `Starting a helper: ${e.description ?? ''}`
     case 'mcp__duomorph__propose_commit': return 'Asking for a review'
     case 'mcp__duomorph__review_commit': return 'Giving its review'
+    case 'mcp__duomorph__combine_file': return `Combining both versions of ${e.file}`
     case 'ToolSearch':
     case 'mcp__duomorph__room_send':
     case 'mcp__duomorph__claim_files': return null
@@ -144,17 +146,27 @@ Messages the duomorph plugin sent come from ${friend}'s side. Replies that begin
 ${friend} sees ${now.live ? 'your reply and what you do while you work' : 'your reply'}, so put no secrets in it.
 
 Reply as in a normal chat: to the newest message, briefly, without a name in front. If work was asked for, do it. You and ${friend}'s Claude can plan together and split work. When your reply contains @${now.peer?.slug}-claude, that Claude answers it, which uses ${friend}'s plan: write it to hand over work or to ask for something you need, and not to thank, agree or say goodbye.`]
-  const { shared } = now
+  const { shared, sync } = now
   if (now.isSameProject || !shared?.folder) out.push(now.isSameProject
     ? `Both sides have the same git project open, each in a copy of its own. Before you edit files the other Claude may also edit, claim them with claim_files. Each commit and push needs its approval, with propose_commit.${now.peer?.isOnline && !now.peer.isAway ? '' : ` ${friend} is away right now, so you can commit without it, and it reviews those commits later. A push has to wait.`}`
     : `The two sides do not have the same git project open. Neither Claude sees the other's files, so quote what matters.`)
   if (shared?.folder) {
-    out.push(`Both sides share the project ${shared.name}, branch ${shared.branch}. Here it is ${now.isSameProject ? 'the project you are in, so git needs no path and no cd' : `in ${shared.folder}. Before you work on it, change to that folder with cd as a command of its own`}. A commit that was approved goes to the other copy by itself, so neither side has to push, pull or copy files for that. Only commits go over.${shared.waiting ? ` Right now: ${shared.waiting}` : ''}`)
+    out.push(`Both sides share the project ${shared.name}, branch ${shared.branch}. Here it is ${now.isSameProject ? 'the project you are in, so git needs no path and no cd' : `in ${shared.folder}. Before you work on it, change to that folder with cd as a command of its own`}. A commit that was approved goes to the other copy by itself, so neither side has to push, pull or copy files for that. ${sync?.isLive
+      ? `Files that either side saves also show up in the other copy within seconds, without a commit, and so do deletions. So this copy holds unfinished work of ${friend}'s side: when you commit, stage only the files that belong to your change, by name. Never undo or remove changes you did not make, and do not use git stash, git reset --hard, git clean or git restore on them, because that takes them away on both computers.`
+      : 'Only commits go over.'}${shared.waiting ? ` Right now: ${shared.waiting}` : ''}`)
   }
   if (!item) return out
+  if (item.kind === 'clash') {
+    out.push(`${friend} and ${now.name} changed the same lines at the same time, in ${item.files.join(', ')}. Nothing is lost: each copy still has its own version. Combine them now, one file after the other:
+1. Call combine_file with the file. It shows both versions and what was there before.
+2. Edit the file here, so that it does what both sides wanted.
+3. Call combine_file again with use "edited". If ${friend}'s version already has everything, leave step 2 out and use "theirs".
+Then it goes to ${friend} by itself, without a commit. Say in one or two sentences how you combined them. If the two changes contradict each other and you cannot tell which is wanted, leave the file as it is and ask.`)
+    return out
+  }
   if (item.kind === 'merge') {
     out.push(`${friend} and ${now.name} both committed changes to the same places${item.files.length ? ` in ${item.files.join(', ')}` : ''}. Combine them now, so that nothing either side did is lost:
-1. If git status shows changes that are not committed, stop and tell ${now.name}. Do not stash or discard them.
+1. ${sync?.isOn ? 'If git status shows changes in those files that are not committed, commit them first, approved with propose_commit. Leave other changes as they are.' : `If git status shows changes that are not committed, stop and tell ${now.name}.`} Do not stash or discard anything.
 2. Run git merge duomorph/${item.branch}
 3. Resolve each conflict, reading both sides first, and stage the files.
 4. Get it approved with propose_commit, then commit it with git commit -m.
