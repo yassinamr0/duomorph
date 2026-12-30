@@ -189,10 +189,13 @@ test('a big project survives a lost connection and a pause', async t => {
   host.start()
   host.setting('sharing', false)
   await until('they are connected again', async () => (await look.b()).trouble === null && (await look.a()).trouble === null)
-  await new Promise(r => setTimeout(r, 300))
-  const at = await percent()
-  await new Promise(r => setTimeout(r, 300))
-  assert.equal(await percent(), at, 'nothing moves during a pause')
+  // What was sent before the pause still arrives.
+  let at = -1
+  await until('nothing moves during a pause', async () => {
+    const before = at
+    await new Promise(r => setTimeout(r, 300))
+    return (at = await percent()) === before
+  })
   assert.ok(at > 0 && at < 100, `${at}`)
   // One more commit while the first pack is still on its way.
   put('two\n', a, 'late.txt')

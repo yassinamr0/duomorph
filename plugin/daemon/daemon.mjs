@@ -1371,6 +1371,8 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
   async answer(shared, open) {
     const s = this.state;
     if (s && s.id === open.id && open.seq <= s.seq && await this.withTree(shared.top)) {
+      if (this.opened !== open)
+        return;
       this.isLive = true;
       this.room.post("sync.start", { id: s.id });
       this.send("sync.set", Object.entries(s.agreed).filter(([, a]) => a.seq > open.seq).sort(([, a], [, b]) => a.seq - b.seq).map(([p]) => this.setFor(p)));
@@ -1382,8 +1384,12 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
       const base = await line(shared.top, "merge-base", "HEAD", theirs).catch(() => "");
       if (!base)
         continue;
+      if (this.opened !== open)
+        return;
       const id2 = randomUUID3();
       await this.begin(shared, id2, base);
+      if (this.opened !== open)
+        return;
       this.isLive = true;
       this.room.post("sync.start", { id: id2, base });
       return this.room.moved();
@@ -1447,6 +1453,14 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
         this.opened = null;
         this.isOpened = role === "guest";
         this.room.moved();
+        if (role === "guest")
+          void this.inTurn(async () => {
+            if (!this.isLive)
+              return;
+            this.close();
+            this.isOpened = true;
+            this.room.moved();
+          });
         return true;
       default:
         return false;
@@ -1460,6 +1474,7 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
       return;
     this.close();
     this.isOpened = true;
+    const { round } = this;
     if (this.state?.id !== id2) {
       if (!base)
         return;
@@ -1469,6 +1484,8 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
       this.isOpened = false;
       return;
     }
+    if (round !== this.round)
+      return;
     this.isLive = true;
     this.send("sync.ask", Object.entries(this.state.asked).map(([p, is]) => this.askFor(p, is)));
     this.room.moved();

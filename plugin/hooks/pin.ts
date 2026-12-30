@@ -1,3 +1,3 @@
 // Written by scripts/bundle.mjs. The plugin runs only this version of the daemon.
 export const DAEMON_VERSION = '0.5.0'
-export const DAEMON_SHA256 = '7920f8ed6f179b0c7f64d9c93dff2a0a44663a0027d3b0f34c4e46b17da0034a'
+export const DAEMON_SHA256 = '3a22bc6e478ec404ea7d977459a493ccd93bc81e30b22f5c9b716da9930f9474'

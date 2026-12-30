@@ -401,6 +401,8 @@ export class Sync {
   private async answer(shared: Shared, open: Payloads['sync.open']) {
     const s = this.state
     if (s && s.id === open.id && open.seq <= s.seq && await this.withTree(shared.top)) {
+      // The guest stopped, left or asked anew meanwhile.
+      if (this.opened !== open) return
       this.isLive = true
       this.room.post('sync.start', { id: s.id })
       this.send('sync.set', Object.entries(s.agreed).filter(([, a]) => a.seq > open.seq).sort(([, a], [, b]) => a.seq - b.seq).map(([p]) => this.setFor(p)))
@@ -410,8 +412,10 @@ export class Sync {
       if (!await exists(shared.top, theirs)) continue
       const base = await line(shared.top, 'merge-base', 'HEAD', theirs).catch(() => '')
       if (!base) continue
+      if (this.opened !== open) return
       const id = randomUUID()
       await this.begin(shared, id, base)
+      if (this.opened !== open) return
       this.isLive = true
       this.room.post('sync.start', { id, base })
       return this.room.moved()
@@ -472,6 +476,13 @@ export class Sync {
         // The guest keeps asking to be let in, and the host waits for that.
         this.isOpened = role === 'guest'
         this.room.moved()
+        // A start that came just before may still wait for its turn.
+        if (role === 'guest') void this.inTurn(async () => {
+          if (!this.isLive) return
+          this.close()
+          this.isOpened = true
+          this.room.moved()
+        })
         return true
       default: return false
     }
@@ -483,6 +494,7 @@ export class Sync {
     if (!shared || !this.isOpened) return
     this.close()
     this.isOpened = true
+    const { round } = this
     if (this.state?.id !== id) {
       if (!base) return
       await this.begin(shared, id, base)
@@ -492,6 +504,7 @@ export class Sync {
       this.isOpened = false
       return
     }
+    if (round !== this.round) return
     // What was asked before may never have arrived. It is asked again once the news has come.
     this.isLive = true
     this.send('sync.ask', Object.entries(this.state!.asked).map(([p, is]) => this.askFor(p, is)))

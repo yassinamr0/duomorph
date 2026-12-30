@@ -299,13 +299,34 @@ test('going back to an older version is a change like any other', async t => {
   put(short, a, 'list.txt')
   await same(a, b, 'list.txt', short)
   await pause(1000)
-  put(TEN, b, 'list.txt')
-  await pause(200)
+  // Both change it before either has heard of the other.
   once(guest, 'look', () => {
+    put(TEN, b, 'list.txt')
     put(short.replace('a\n', 'A\n'), a, 'list.txt')
     return pause(2500)
   })
   await same(a, b, 'list.txt', TEN.replace('a\n', 'A\n'))
+})
+
+test('a stop right behind the start is not overtaken by it', async t => {
+  const { a, b, host, guest, look } = await live(t)
+  const isLive = async who => (await look[who]()).sync.isLive
+  host.setting('sharing', false)
+  await until('both rest', async () => !await isLive('a') && !await isLive('b'))
+  let free
+  void guest.sync.inTurn(() => new Promise(done => { free = done }))
+  host.setting('sharing', true)
+  await until('the host goes on', () => isLive('a'))
+  await pause(300)
+  host.setting('sharing', false)
+  await until('the host rests', async () => !await isLive('a'))
+  await pause(300)
+  free()
+  await pause(500)
+  assert.equal(await isLive('b'), false)
+  host.setting('sharing', true)
+  put('two\n', a, 'app.js')
+  await same(a, b, 'app.js', 'two\n')
 })
 
 test('a clash can be looked at right after the program started anew', async t => {
