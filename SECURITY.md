@@ -23,7 +23,7 @@ Turn it on **before** something goes wrong. It cannot undo what was already done
 
 - **Between the two computers.** Everything is encrypted from one computer to the other, with X25519 and AES-256-GCM and a new key per connection, and every message is signed. The code holds 128 random bits. Both sides prove to each other that they know it, without sending it, so nobody in between can take the place of either. After that both remember each other's keys, the code stops working and nobody else can join.
 - **From the relay.** It gets an address worked out from the code, and the code cannot be worked out from that. It passes on frames it cannot read. It stores nothing.
-- **On your computer.** The background program answers only on `127.0.0.1`, only with a secret kept in `~/.duomorph`, and refuses requests from web pages.
+- **On your computer.** The background program answers only on `127.0.0.1`, only with a secret kept in `~/.duomorph`, and refuses requests from web pages. What nobody has seen yet, and changes that wait for a review, are kept there too, readable by you alone, until they are shown or the room is left. Approvals are never written down.
 - **Every limit is yours to set.** Only the person at a computer can change that side's settings, with `/room`.
 - **The plugin.** It runs only the daemon file it was released with and checks its checksum first.
 

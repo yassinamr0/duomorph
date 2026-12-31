@@ -75,7 +75,9 @@ export function readGitCommand(command: string, aliases: string[] = []): GitComm
     if (words[1] === 'commit') return readCommit(words.slice(2))
     if (words[1] === 'push') return readPush(words.slice(2))
   }
-  const names = [...GATED, ...aliases].map(n => n.replace(/[^\w-]/g, '\\$&')).join('|')
+  // An alias made on the spot can stand for anything.
+  if (/(-c\s*|--config-env[=\s]\s*)["']?alias\./i.test(command.replace(/["'\\`^]/g, ''))) return { kind: 'refuse', reason: 'Name the git command itself, without an alias made for it.' }
+  const names = [...[...GATED, ...aliases].map(n => n.replace(/[^\w-]/g, '\\$&')), 'subtree\\s+push'].join('|')
   // At most 8 options, so a crafted command cannot make this pattern run for ages.
   const options = String.raw`(?:\s+(?:-[cC]\s*(?:"[^"]*"|'[^']*'|\S+)|--(?:git-dir|work-tree|namespace)\s+\S+|--?[\w-]+(?:=\S+)?)){0,8}`
   const gated = new RegExp(String.raw`\bgit(?:\.exe|\.cmd)?["']?${options}\s+["']?(${names})(?![\w-])`, 'i')

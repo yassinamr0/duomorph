@@ -3,9 +3,15 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 
 export const NAME = 'duomorph'
-export const VERSION = '0.5.0'
+export const VERSION = '0.6.0'
 /** The relay rooms use when nobody chose another, as host or host:port. See relay/README.md. */
 export const RELAY = 'duomorph-relay.yassincemal777.workers.dev'
+
+export const isOlder = (a: string, b: string): boolean => {
+  const [x, y] = [a, b].map(v => v.split('.').map(Number)) as [number[], number[]]
+  const i = x.findIndex((n, at) => n !== y[at])
+  return i >= 0 && x[i]! < y[i]!
+}
 
 /** Everything this program keeps lives here, on this computer only. */
 export const dataDir = () => process.env.ROOM_DATA_DIR ?? path.join(homedir(), `.${NAME}`)

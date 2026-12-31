@@ -42,6 +42,16 @@ test('a code opens the room for one friend only, and says why it does not', asyn
   await assert.rejects(host.join(a, 'A', code, 'Yassin'), /your own code/)
 })
 
+test('a friend with another version is named once', async t => {
+  const { guest, look } = await pair(t)
+  const tell = version => guest.post('project', { ids: [], version })
+  for (const version of ['99.0.0', '99.0.0', 'nonsense', '0.0.1']) tell(version)
+  await until('both are said', async () => /older DuoMorph \(0\.0\.1\)/.test(await notes(look.a)))
+  assert.equal((await notes(look.a)).match(/newer DuoMorph \(99\.0\.0\)/g).length, 1)
+  assert.doesNotMatch(await notes(look.a), /nonsense/)
+  assert.doesNotMatch(await notes(look.b), /DuoMorph \(/)
+})
+
 test('it works in folders without git, and in either order', async t => {
   const root = mkdtempSync(path.join(tmpdir(), 'plain-'))
   // The temporary folder may be inside a home folder that is in git. This ends git's search.

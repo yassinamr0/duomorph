@@ -7,7 +7,7 @@ import {
   type Identity, type Message, type MessageType, type Payloads,
 } from '@yassinamr0/duomorph-protocol'
 import { readGitCommand } from './command.js'
-import { NAME, readJson, readOrPutAside, RELAY, VERSION, writeJson } from './config.js'
+import { isOlder, NAME, readJson, readOrPutAside, RELAY, VERSION, writeJson } from './config.js'
 import {
   branchOf, change as changeOf, editedSinceStaged, EMPTY_TREE, findRepo, gatedAliases, hasRemote, headOf, isIgnored, isOnBranch, lastCommit, lines, outgoing, projectIds, repoPath,
   stagedChange, UNBORN, type Change, type Repo,
@@ -692,6 +692,7 @@ export class Room {
       case 'project':
         peer.project = message.payload.ids
         peer.head = message.payload.head
+        if (peer.version !== message.payload.version) this.compareVersions(peer.name, message.payload.version)
         peer.version = message.payload.version
         peer.isAway = message.payload.isAway === true
         return this.save()
@@ -792,6 +793,13 @@ export class Room {
         this.note(`${peer.name} left, so this room is closed. It is just you and your Claude again.`)
         return this.save()
     }
+  }
+
+  /** What one side has and the other lacks does not work, and nobody would know why. Said once for each version. */
+  private compareVersions(name: string, theirs = '') {
+    if (!/^\d+\.\d+\.\d+$/.test(theirs)) return
+    if (isOlder(VERSION, theirs)) this.note(`${name} has a newer DuoMorph (${theirs}) than you (${VERSION}). Update the plugin and restart Claude Code, so that everything works on both sides.`)
+    else if (isOlder(theirs, VERSION)) this.note(`${name} has an older DuoMorph (${theirs}) than you (${VERSION}). Ask them to update the plugin and restart Claude Code, so that everything works on both sides.`)
   }
 
   /** Something that needs this side's Claude: now, or after the person has allowed it. */

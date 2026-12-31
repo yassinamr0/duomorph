@@ -2,6 +2,19 @@
 
 All packages and the plugin share one version. This project follows [semantic versioning](https://semver.org).
 
+## 0.6.0 (early version, not on npm)
+
+- Messages, questions and reviews that nobody has seen yet are kept on disk. Restarting a computer, on either side, no longer loses them, and the other side hears that something arrived only once it is saved.
+- What your friend's side asked your Claude for and had not begun now waits for you as well when you type `/room pause`, `/room trust off` or `/room safe on`. Before, it still ran.
+- Two Claude Code windows that open at the same moment no longer start two background programs, which pushed each other off the relay.
+- Live sync no longer misses a file that was saved, with the same size as before, in the same second git last looked at it.
+- Git LFS files stay out of live sync also when a folder's own `.gitattributes` names them.
+- `/room doctor` checks this computer and shows the last problems. The background program now writes them down.
+- When the two of you have different versions, the room says who has to update.
+- A picture that was lost on its way is mentioned.
+- A room file damaged by a power cut no longer keeps the background program from starting.
+- The gate refuses a commit or push through an alias made on the spot, and `git subtree push`.
+
 ## 0.5.0 (early version, not on npm)
 
 - Live sync: in a shared project, a file one of you saves shows up in the other copy within a second or two, without a commit. Changes in different places of one file are combined by themselves. When both changed the same lines, each keeps their own version until a Claude has combined them. Work done offline catches up later. `/room sync off` turns it off. Both sides need this version.

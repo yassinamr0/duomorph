@@ -5,7 +5,7 @@ import { homedir, userInfo } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { apiFile, callApi, serveApi, type ApiInfo } from './api.js'
-import { dataDir, logFile, logProblem, NAME, problems, readJson, VERSION } from './config.js'
+import { dataDir, isOlder, logFile, logProblem, NAME, problems, readJson, VERSION } from './config.js'
 import { isRelay } from './link.js'
 import { lock } from './lock.js'
 import { relayFor, Room } from './room.js'
@@ -31,12 +31,6 @@ async function running(dir: string): Promise<ApiInfo | null> {
   } catch {
     return null
   }
-}
-
-const isOlder = (a: string, b: string) => {
-  const [x, y] = [a, b].map(v => v.split('.').map(Number)) as [number[], number[]]
-  const i = x.findIndex((n, at) => n !== y[at])
-  return i >= 0 && x[i]! < y[i]!
 }
 
 const isNodeNew = () => parseInt(process.versions.node) >= 18

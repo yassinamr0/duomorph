@@ -730,10 +730,12 @@ export class Sync {
     }
   }
   /** Files that git changes with a program on the way in and out. */
-  // shortcut: only the .gitattributes at the top is looked at. Look in every folder if a project with LFS set up deeper is seen.
   private async filtered(top: string, files: string[]): Promise<string[]> {
-    const attributes = path.join(top, '.gitattributes')
-    if (!files.length || !existsSync(attributes) || !readFileSync(attributes, 'utf8').includes('filter=')) return []
+    const folders = new Set(['.'])
+    for (const file of files) for (let at = path.posix.dirname(file); !folders.has(at); at = path.posix.dirname(at)) folders.add(at)
+    // Most projects have none, and git is slow to start.
+    const isSet = (attributes: string) => existsSync(attributes) && readFileSync(attributes, 'utf8').includes('filter=')
+    if (!files.length || !(isSet(path.join((await this.place(top)).common, 'info', 'attributes')) || [...folders].some(f => isSet(path.join(top, f, '.gitattributes'))))) return []
     const out = (await gitWith(top, { input: files.join('\0') + '\0' }, 'check-attr', '-z', '--stdin', 'filter')).toString().split('\0')
     return files.filter((_, i) => !['unspecified', 'unset', ''].includes(out[i * 3 + 2] ?? ''))
   }

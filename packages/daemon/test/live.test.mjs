@@ -71,6 +71,19 @@ test('a file changed right after git last looked, with as many letters as before
   await same(a, b, 'app.js', 'two\n')
 })
 
+test('files that a git filter such as LFS looks after stay out of it, also when only a folder says so', async t => {
+  const { a, b } = await live(t)
+  await git(a, 'config', 'filter.lfs.clean', 'echo pointer')
+  put('*.bin filter=lfs\n', a, 'art/deep/.gitattributes')
+  await same(a, b, 'art/deep/.gitattributes', '*.bin filter=lfs\n')
+  put('a big picture\n', a, 'art/deep/picture.bin')
+  put('words\n', a, 'art/deep/notes.txt')
+  await same(a, b, 'art/deep/notes.txt', 'words\n')
+  await pause(1500)
+  assert.equal(read(b, 'art/deep/picture.bin'), null)
+  assert.equal(read(a, 'art/deep/picture.bin'), 'a big picture\n')
+})
+
 test('private, ignored and huge files stay where they are, and a file that git ignores is not written over', async t => {
   const { a, b, look } = await live(t)
   put('SECRET=1\n', a, '.env')

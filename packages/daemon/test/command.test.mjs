@@ -19,12 +19,13 @@ test('everything that could change or hide the work is refused', () => {
     "git commit -m 'a\u2019; git push origin main'", "g'i't push; git pu''sh", 'git commit-tree x', 'git update-ref refs/heads/main x',
     'git push', 'git push origin', 'git push -f origin main', 'git push --force-with-lease origin main', 'git push origin +main', 'git push origin a:b',
     'git push origin --delete main', 'git push --all origin', 'git push https://x.y/z main', 'git push origin main --no-verify', 'git push origin main &',
+    'git -c alias.x=commit x -m y', 'git -c "alias.x=push" x origin main', 'git -calias.x=push x origin main', "git -c 'alias.x=!git push' x", 'git --config-env=alias.x=X x', 'git subtree push --prefix a origin main',
   ]) assert.equal(kind(c), 'refuse', c)
   assert.equal(kind('git ci -m x', ['ci']), 'refuse')
 })
 
 test('other git and shell work is left alone', () => {
-  for (const c of ['git status', 'git log --grep commit', 'git stash push -m x', 'git add . && git status', 'git commit-graph write', 'npm test', 'ls .git', 'git diff | cat', 'git show commit'])
+  for (const c of ['git status', 'git log --grep commit', 'git stash push -m x', 'git add . && git status', 'git commit-graph write', 'npm test', 'ls .git', 'git diff | cat', 'git show commit', 'git config --get-regexp alias', 'git -c color.ui=never log', 'git subtree split --prefix a'])
     assert.equal(kind(c), 'none', c)
 })
 

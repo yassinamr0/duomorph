@@ -8,7 +8,7 @@ One of you gets a code, the other types it, and that is the whole setup. There i
 
 > **Only open a room with someone you trust completely.** Everything is on by default: your friend and their Claude can have your Claude do anything it can do on your computer, and they see what you type and what it does. `/room safe on` limits that.
 
-> **Status: 0.5, an early version.** Two people, one room. It is tested with two real Claudes on one computer, and not yet between two homes or on a Mac. Please report what goes wrong.
+> **Status: 0.6, an early version.** Two people, one room. It is tested with two real Claudes on one computer, and not yet between two homes or on a Mac. Please report what goes wrong.
 
 ## Quick start
 
@@ -68,6 +68,7 @@ Claude Code's own permission prompts still apply, and this plugin never answers 
 | `/room pause` / `resume` | Stop or restart everything your side sends |
 | `/room sent` | Exactly what left your computer |
 | `/room leave` | Leave the room |
+| `/room doctor` | Check this computer, and show what went wrong lately |
 
 Each person can change **their own** side:
 
@@ -81,6 +82,8 @@ Each person can change **their own** side:
 | `/room limits on` | Turns your friend's side starts can only use ordinary project files, and you are asked before each command |
 | `/room confirm on` | You are asked before each commit and push |
 | `/room safe on` | `sync off`, `live off`, `trust off`, `limits on` and `confirm on` together |
+
+After `pause`, `trust off` or `safe on`, whatever your friend's side had asked your Claude for and had not begun waits for your `/room allow` too.
 
 ## Working on the same project
 
@@ -128,7 +131,7 @@ See [SECURITY.md](SECURITY.md) for how it works and what it does not protect aga
 - **Merges are caught at the push.** `git merge`, `pull` and `rebase` can make commits without asking, but those commits cannot be pushed until they are approved.
 - **It stops mistakes, not sabotage.** A script that runs git inside itself, or a tool like `gh`, is not seen. For hard rules, also use branch protection on your git host.
 - **Claims cover Claude's editing tools.** A shell command can still write to a claimed file, but that change cannot be proposed or committed while the claim lasts.
-- **Messages nobody has seen yet are kept in memory.** Restarting a computer loses the ones that were still waiting on it.
+- **Messages nobody has seen yet wait on disk.** They come through a restart of either computer. A picture that is on its way at that very moment may have to be sent again, and approvals are forgotten.
 
 ## Similar projects
 

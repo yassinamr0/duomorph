@@ -1,6 +1,6 @@
 # Design
 
-Two people, one room, version 0.3. This says what was decided and why. The code says how.
+Two people, one room, version 0.6. This says what was decided and why. The code says how.
 
 ## Shape
 
@@ -43,6 +43,12 @@ Claude Code + plugin  --127.0.0.1-->  daemon  ==encrypted==>  relay  <==encrypte
 **Claude Code's permission prompts are never answered by the plugin.** They belong to the user, who can choose a mode without them.
 
 **Nothing is lost in a short break.** Chat, proposals and reviews are sent again until the other computer confirms them, and doubles are dropped. A break under 30 seconds is not even mentioned.
+
+**What nobody has seen yet is on disk.** Each side writes down what arrived before it says so, and what it sends until the other side has said so. So a restart of either computer loses nothing, and the number a message has keeps it from being shown twice. A review asked for twice, as after a restart, is given once and answers both. Approvals stay in memory on purpose: they are for one change, now. After a restart, asking again is the safe answer. A request that a Claude had begun when its computer went off is begun again, as nobody can say how far it came.
+
+**One daemon for each computer.** A lock file names the program that is running. It counts for nothing when that program is gone, when it is older than the last start of the computer, or when nobody answers for some seconds. Two would share one identity and push each other off the relay without end.
+
+**A limit also holds what is waiting.** Someone who types `/room pause` or `/room safe on` means from now on. A turn that has begun goes on, under the new limits, and everything else waits for `/room allow`.
 
 **The daemon ships inside the plugin.** The plugin could have run `npx` with an exact version, but that still downloads code on first use. A bundled file with a checksum needs no network, and CI proves that it matches the source.
 
