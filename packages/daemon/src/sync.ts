@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  copyFileSync, existsSync, type FSWatcher, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, watch, writeFileSync,
+  copyFileSync, existsSync, type FSWatcher, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, watch, writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
 import { deflateSync, inflateSync } from 'node:zlib'
@@ -674,7 +674,11 @@ export class Sync {
     if (!existsSync(index)) {
       // The project's own already knows which files are unchanged, so not all have to be read.
       try {
-        copyFileSync(path.join(this.gitFolder!.own, 'index'), index)
+        const from = path.join(this.gitFolder!.own, 'index')
+        const at = Math.floor(statSync(from).mtimeMs / 1000)
+        copyFileSync(from, index)
+        // Git reads a file again when it is not older than the index. A copy that looks newer would hide what was changed right after git last looked.
+        utimesSync(index, at, at)
         await this.ownGit(top, ['ls-files', '-s', '-z'])
       } catch {
         rmSync(index, { force: true })

@@ -56,6 +56,21 @@ test('what one side saves, takes away or adds is there on the other, and git see
   assert.match(await notes(look.a), /Live sync is on/)
 })
 
+test('a file changed right after git last looked, with as many letters as before, is seen when live sync starts', async t => {
+  const { a, b, host, look } = await pair(t, { isOpen: true, closedMs: 300 })
+  // Git compares whole seconds on many systems, so all of it has to happen within one. Only the time of git's own list tells that it must look closer.
+  await pause(1000 - Date.now() % 1000)
+  await git(a, 'reset', '-q', '--hard')
+  put('one\n', a, 'app.js')
+  await git(a, 'update-index', '--refresh')
+  put('two\n', a, 'app.js')
+  await pause(1500)
+  await git(b, 'reset', '-q', '--hard')
+  await host.shareProject(a, true)
+  await until('live sync runs', async () => (await look.a()).sync?.isLive && (await look.b()).sync?.isLive)
+  await same(a, b, 'app.js', 'two\n')
+})
+
 test('private, ignored and huge files stay where they are, and a file that git ignores is not written over', async t => {
   const { a, b, look } = await live(t)
   put('SECRET=1\n', a, '.env')
