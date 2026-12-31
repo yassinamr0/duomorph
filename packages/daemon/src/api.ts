@@ -21,7 +21,7 @@ const oneOf = <T extends string>(args: Args, name: string, ...values: T[]): T =>
 
 /** There is deliberately no call that says "the person confirmed" or that skips the gate. */
 const routes = (room: Room, stop: () => void): Record<string, (a: Args) => unknown> => ({
-  view: a => room.view(text(a, 'cwd'), text(a, 'session'), typeof a.rev === 'number' ? a.rev : undefined),
+  view: a => room.view(text(a, 'cwd'), text(a, 'session'), typeof a.rev === 'number' ? a.rev : undefined, Number(a.ms) || 0),
   create: a => room.create(text(a, 'cwd'), String(a.session ?? ''), String(a.name ?? '')),
   join: a => room.join(text(a, 'cwd'), String(a.session ?? ''), text(a, 'code'), String(a.name ?? '')),
   move: a => room.move(text(a, 'cwd'), text(a, 'session')),
@@ -31,9 +31,11 @@ const routes = (room: Room, stop: () => void): Record<string, (a: Args) => unkno
   turns: a => room.setTurns(Number(a.value)),
   safe: a => room.safe(a.value === true, typeof a.running === 'number' ? a.running : undefined),
   say: a => room.say(oneOf(a, 'author', 'human', 'claude'), String(a.text ?? ''), {
-    ask: a.ask === true, hops: Number(a.hops) || 0, turn: typeof a.turn === 'string' ? a.turn : undefined,
+    ask: a.ask === true, hops: a.hops === undefined && a.author === 'claude' ? room.nextHops : Number(a.hops) || 0, turn: typeof a.turn === 'string' ? a.turn : undefined,
     pictures: Array.isArray(a.pictures) ? a.pictures.map(String) : [],
   }),
+  delivery: a => room.delivery(text(a, 'id')),
+  history: a => room.history(text(a, 'session'), Number(a.count) || 0),
   'show-live': a => room.showLive(text(a, 'turn'), oneOf(a, 'part', 'doing', 'text'), String(a.text ?? '')),
   'add-picture': a => room.addPicture(text(a, 'id'), text(a, 'data')),
   'open-picture': a => room.openPicture(text(a, 'name')),

@@ -18,11 +18,19 @@ function run(timeout: number, cwd: string, args: string[], { env: more, input, i
   return new Promise((resolve, reject) => {
     const child = execFile('git', ['-C', cwd, ...args],
       { encoding: 'buffer', maxBuffer: 64 << 20, windowsHide: true, timeout, env: { ...env, GIT_OPTIONAL_LOCKS: '0', ...more } },
-      (error, stdout, stderr) => error && !(typeof error.code === 'number' && isFine?.(error.code)) ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout))
+      (error, stdout, stderr) => error && !(typeof error.code === 'number' && isFine?.(error.code)) ? reject(Object.assign(new Error(stderr.toString().trim() || error.message), { isMissing: error.code === 'ENOENT' })) : resolve(stdout))
     if (input === undefined) return
     // It may end before it has read everything. How it ended says enough.
     child.stdin!.on('error', () => {})
     child.stdin!.end(input)
+  })
+}
+/** Tried the way everything here calls it: one that is there can still refuse, as a wrapper around it does. */
+export async function needGit(folder: string): Promise<string> {
+  return git(folder, '--version').then(out => out.toString().trim(), (error: Error & { isMissing: boolean }) => {
+    throw new Error(error.isMissing
+      ? 'Git is not installed on this computer, and sharing needs it. Get it from git-scm.com, install it, then close Claude Code and open it again.'
+      : `Git is on this computer, but it did not work. "git -C ${folder} --version" said: ${error.message.slice(0, 500)}`)
   })
 }
 export const line = async (cwd: string, ...args: string[]) => (await git(cwd, ...args)).toString().trim()

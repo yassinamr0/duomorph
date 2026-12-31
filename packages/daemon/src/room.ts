@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, mkdirSync, rmSync } from 'node:fs'
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, rmSync, statSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import path from 'node:path'
 import {
@@ -162,6 +162,10 @@ export class Room {
   /** The turn this side is showing the friend live. */
   private showing: { turn: string; text: string } | null = null
   private seenAt = 0
+  /** How many answers in a row the last message from the friend's side was, for an agent that does not count them. */
+  private heardHops = 0
+  /** Messages the friend's computer has, the newest last. */
+  private arrived = new Set<string>()
   private sent: SentLine[] = []
   /** Kept until the friend's computer says it has them. */
   private outbox = new Map<string, Letter>()
@@ -458,7 +462,8 @@ export class Room {
     this.feed = []
     this.held = []
     this.sent = []
-    for (const map of [this.lives, this.outbox, this.received, this.proposals, this.reviews, this.tickets, this.asked]) map.clear()
+    for (const map of [this.lives, this.outbox, this.received, this.proposals, this.reviews, this.tickets, this.asked, this.arrived]) map.clear()
+    this.heardHops = 0
     this.pictures.reset()
     rmSync(this.roomFile, { force: true })
     this.changed()
@@ -598,6 +603,27 @@ export class Room {
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     appendFileSync(path.join(folder, `${name}.jsonl`), JSON.stringify({ at: Date.now(), ...entry }) + '\n', { mode: 0o600 })
   }
+  /** The last lines of it. The file grows with the room, so only its end is read. */
+  private kept(name: 'chat', count: number) {
+    const file = path.join(this.dir, 'rooms', this.open.id.slice(0, 16), `${name}.jsonl`)
+    const size = statSync(file, { throwIfNoEntry: false })?.size ?? 0
+    const bytes = Buffer.alloc(Math.min(size, 4 << 20))
+    if (size) {
+      const it = openSync(file, 'r')
+      try {
+        readSync(it, bytes, 0, bytes.length, size - bytes.length)
+      } finally {
+        closeSync(it)
+      }
+    }
+    return bytes.toString().split('\n').slice(-count - 1).flatMap(line => {
+      try {
+        return [JSON.parse(line)]
+      } catch {
+        return []
+      }
+    }).slice(-count)
+  }
   /** Written with every send that carries words or code: the exact text, never a summary. */
   private logSent(kind: string, text: string) {
     // Live sync sends all the time, and would push everything else off this list.
@@ -618,7 +644,7 @@ export class Room {
   }
 
   /** Something this side said, for the friend to see. */
-  say(author: 'human' | 'claude', text: string, { ask = false, hops = 0, turn, pictures = [] }: { ask?: boolean; hops?: number; turn?: string; pictures?: string[] } = {}): void {
+  say(author: 'human' | 'claude', text: string, { ask = false, hops = 0, turn, pictures = [] }: { ask?: boolean; hops?: number; turn?: string; pictures?: string[] } = {}): { id: string } {
     if (!this.open.peer) throw new Error('Your friend has not joined yet, so nobody can read this.')
     if (this.open.isClosed) throw new Error(`${this.friend} left the room, so nobody can read this.`)
     const taken = this.pictures.take(this.open.peer.version ? pictures : [])
@@ -635,7 +661,7 @@ export class Room {
       for (const piece of picture.pieces) this.deliver('picture', piece)
       this.logSent('a picture', size(picture.size))
     }
-    this.deliver('chat', {
+    const id = this.deliver('chat', {
       author, text: cut, ...(ask && !isEnded && { ask }), ...(hops && { hops }), ...(turn && { turn }), ...(isEnded && { ended: true }),
       ...(taken.length && { pictures: taken.map(p => p.id) }),
     })
@@ -644,9 +670,23 @@ export class Room {
       this.showing = null
     }
     this.keep('chat', { who: this.open.name, author, text: cut })
+    if (author === 'human') this.heardHops = 0
     this.logSent(author === 'human' ? 'your message' : "your Claude's message", cut)
     if (isEnded) this.note(ended(this.open.turns))
     this.changed()
+    return { id }
+  }
+  /** `waiting`: still here, until the friend's computer is there. `sent`: on its way. `arrived`: kept on their computer. Whether anybody has read it, nobody says. */
+  delivery(id: string): { state: 'waiting' | 'sent' | 'arrived' | 'unknown' } {
+    const letter = this.outbox.get(id)
+    return { state: letter ? letter.isPosted && this.link ? 'sent' : 'waiting' : this.arrived.has(id) ? 'arrived' : 'unknown' }
+  }
+  /** The count for a Claude's words when whoever sends them does not count. So two agents still stop after a while. */
+  get nextHops() { return this.heardHops + 1 }
+  /** What was said in this room, the newest last, also what was shown already. Only for the session the room is in. */
+  history(session: string, count: number): { lines: { at: number; who: string; author?: string; text: string }[] } {
+    if (!session || this.open.session !== session) throw new Error('The room is in another session.')
+    return { lines: this.kept('chat', Math.min(Math.max(1, count || 50), 200)) }
   }
 
   /** What this side's Claude is doing right now. */
@@ -686,8 +726,9 @@ export class Room {
     if (this.sync.receive(message.type, message.payload)) return
     switch (message.type) {
       case 'ack':
-        this.outbox.delete(message.payload.id)
+        if (this.outbox.delete(message.payload.id)) this.arrived.add(message.payload.id)
         this.mail.arrived(message.payload.id)
+        if (this.arrived.size > 500) this.arrived.delete(this.arrived.values().next().value!)
         return this.flow()
       case 'project':
         peer.project = message.payload.ids
@@ -700,6 +741,7 @@ export class Room {
       case 'pack.offer': return this.share.offered(message.payload)
       case 'pack.want': return this.share.give(message.payload)
       case 'pack.data': return this.share.got(message.payload)
+      case 'pack.failed': return this.note(`${peer.name} tried to share a project, and it did not work on their computer. They can see why.`)
       case 'pack.result': return this.share.answered(message.payload)
       case 'live': {
         const { turn, part, text } = message.payload
@@ -719,6 +761,7 @@ export class Room {
         const isAsked = ask && !isStopped
         const mayStart = f.trust && f.sharing
         this.keep('chat', { who: peer.name, author, text })
+        this.heardHops = author === 'claude' ? hops : 0
         const files = this.pictures.keep(pictures)
         if (files.length < pictures.length) this.note(`${pictures.length - files.length === 1 ? 'A picture' : `${pictures.length - files.length} pictures`} from ${peer.name} did not arrive. Ask them to send it again.`)
         const live = turn === undefined ? undefined : this.lives.get(turn)
@@ -1032,8 +1075,8 @@ export class Room {
   private async judge(cwd: string, command: string): Promise<Verdict> {
     if (!this.file) return { action: 'pass' }
     const isControl = command.includes(`.${NAME}`) || command.includes(this.dir) ||
-      new RegExp(`${NAME}\\S*["']?\\s+(create|join|leave|stop|relay)\\b`).test(command)
-    if (isControl) return deny('Only the user may open, join or leave a room, or touch its files.')
+      new RegExp(`${NAME}\\S*["']?\\s+(create|join|leave|stop|relay|watch|say|review)\\b`).test(command)
+    if (isControl) return deny('Only the user may open, join or leave a room, use its command line, or touch its files.')
     if (!this.isSameProject) return { action: 'pass' }
     const mine = this.file.repo!
     const repo = await findRepo(cwd)
@@ -1246,8 +1289,8 @@ export class Room {
     return !RUNS_ITSELF.test(repoPath((await findRepo(cwd))?.top ?? cwd, cwd, file) ?? '.claude')
   }
 
-  /** With the `rev` of an earlier view, answers just the number while nothing has changed. */
-  async view(cwd: string, session: string, seen = -1) {
+  /** With the `rev` of an earlier view, answers just the number while nothing has changed. With `ms` it first waits that long for a change. */
+  async view(cwd: string, session: string, seen = -1, ms = 0) {
     const isHere = this.file?.session === session && session !== ''
     if (isHere) {
       this.seenAt = Date.now()
@@ -1257,6 +1300,10 @@ export class Room {
         this.save()
       }
     }
+    // Not so long that this session would count as closed.
+    const until = Date.now() + Math.min(ms, this.closedMs / 2)
+    while (seen === this.rev && Date.now() < until) await this.until(until - Date.now())
+    if (isHere && ms) this.seenAt = Date.now()
     const f = this.file
     if (seen === this.rev) return { rev: this.rev }
     if (!f) return { rev: this.rev, room: null }
@@ -1265,14 +1312,14 @@ export class Room {
     return {
       rev: this.rev,
       room: {
-        isHere, name: f.name, slug: slugOf(f.name), isClosed: f.isClosed, code: f.role === 'host' && !f.peer ? f.code : null,
+        isHere, isInUse: !isHere && f.session !== '' && this.isOpen, name: f.name, slug: slugOf(f.name), isClosed: f.isClosed, code: f.role === 'host' && !f.peer ? f.code : null,
         peer: f.peer && { name: f.peer.name, slug: slugOf(f.peer.name), isOnline: this.isOnline, isAway: f.peer.isAway === true, hasPictures: f.peer.version !== undefined, fingerprint: fingerprint(f.peer.key) },
         fingerprint: fingerprint(this.me), trouble: this.link ? null : this.trouble?.kind ?? null,
         repo: f.repo?.top ?? null, isSameProject: this.isSameProject, shared: this.share.view(), sync: f.shared ? { isOn: this.sync.isOn, ...this.sync.view() } : null,
         sharing: f.sharing, always: f.always, live: f.live, trust: f.trust, guard: f.guard, confirm: f.confirm, turns: f.turns,
         claims: this.claims.map(c => ({ path: c.path, isMine: c.owner === this.me, minutesLeft: Math.ceil((c.expiresAt - now) / 60_000) })),
         pushing: this.lock && this.lock.expiresAt > now ? this.label(this.lock.owner) : null,
-        held: this.held.length, toReview: this.nextLater !== undefined,
+        held: this.held.length, unsent: this.outbox.size, toReview: this.nextLater !== undefined,
         feed: isHere ? this.feed.map(i => i.kind === 'live' ? { ...i, isOver: (this.lives.get(i.turn)?.final ?? null) !== null || !this.lives.has(i.turn) } : i) : [],
         /** The end of what the friend's Claude is saying or doing, for the line above the prompt. */
         doing: isHere && active ? active.pieces.slice(-12).map(p => p.text).join('').trim().slice(-160) : '',

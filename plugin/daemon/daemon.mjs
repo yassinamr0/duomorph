@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Built by scripts/bundle.mjs from packages/daemon 0.6.0 (MIT). Do not edit.
+// Built by scripts/bundle.mjs from packages/daemon 0.7.0 (MIT). Do not edit.
 
 // packages/daemon/dist/cli.js
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync as existsSync4 } from "node:fs";
+import { existsSync as existsSync4, readFileSync as readFileSync6 } from "node:fs";
 import { homedir as homedir3, userInfo as userInfo2 } from "node:os";
 import path10 from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +19,7 @@ import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync
 import { homedir } from "node:os";
 import path from "node:path";
 var NAME = "duomorph";
-var VERSION = "0.6.0";
+var VERSION = "0.7.0";
 var RELAY = "duomorph-relay.yassincemal777.workers.dev";
 var isOlder = (a, b) => {
   const [x, y] = [a, b].map((v) => v.split(".").map(Number));
@@ -97,7 +97,7 @@ function problems(dir, count2) {
 
 // packages/daemon/dist/room.js
 import { randomUUID as randomUUID5 } from "node:crypto";
-import { appendFileSync as appendFileSync3, mkdirSync as mkdirSync5, rmSync as rmSync4 } from "node:fs";
+import { appendFileSync as appendFileSync3, closeSync as closeSync3, mkdirSync as mkdirSync5, openSync as openSync3, readSync as readSync2, rmSync as rmSync4, statSync as statSync4 } from "node:fs";
 import { userInfo } from "node:os";
 import path7 from "node:path";
 
@@ -268,6 +268,7 @@ var CHECKS = {
   "pack.want": object({ id, at: count }),
   "pack.data": object({ id, at: count, data: piece }),
   "pack.result": object({ id, status: oneOf("ok", "held", "part", "off", "no"), reason }),
+  "pack.failed": empty,
   "sync.open": object({ id: text(64), seq: count, heads: listOf(oid, 5) }),
   "sync.start": object({ id, base: maybe(oid) }),
   "sync.set": syncFiles,
@@ -521,12 +522,17 @@ var gitWith = (cwd, extra, ...args) => run(10 * 6e4, cwd, args, extra);
 function run(timeout, cwd, args, { env: more, input, isFine } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("GIT_")));
   return new Promise((resolve, reject) => {
-    const child = execFile("git", ["-C", cwd, ...args], { encoding: "buffer", maxBuffer: 64 << 20, windowsHide: true, timeout, env: { ...env, GIT_OPTIONAL_LOCKS: "0", ...more } }, (error, stdout, stderr) => error && !(typeof error.code === "number" && isFine?.(error.code)) ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout));
+    const child = execFile("git", ["-C", cwd, ...args], { encoding: "buffer", maxBuffer: 64 << 20, windowsHide: true, timeout, env: { ...env, GIT_OPTIONAL_LOCKS: "0", ...more } }, (error, stdout, stderr) => error && !(typeof error.code === "number" && isFine?.(error.code)) ? reject(Object.assign(new Error(stderr.toString().trim() || error.message), { isMissing: error.code === "ENOENT" })) : resolve(stdout));
     if (input === void 0)
       return;
     child.stdin.on("error", () => {
     });
     child.stdin.end(input);
+  });
+}
+async function needGit(folder) {
+  return git(folder, "--version").then((out) => out.toString().trim(), (error) => {
+    throw new Error(error.isMissing ? "Git is not installed on this computer, and sharing needs it. Get it from git-scm.com, install it, then close Claude Code and open it again." : `Git is on this computer, but it did not work. "git -C ${folder} --version" said: ${error.message.slice(0, 500)}`);
   });
 }
 var line = async (cwd, ...args) => (await git(cwd, ...args)).toString().trim();
@@ -2459,9 +2465,7 @@ var Share = class {
   // ---- giving
   /** Makes a folder without git a project, with everything in it as the first commit. Answers with how many files that is. */
   async makeProject(cwd) {
-    await git(this.home, "--version").catch(() => {
-      throw new Error("Git is not installed on this computer, and sharing needs it. Get it from git-scm.com, install it, then close Claude Code and open it again.");
-    });
+    await needGit(this.home);
     const folder = realpathSync2.native(cwd);
     const above = path6.dirname(folder);
     if (above === folder || this.isHome(folder))
@@ -2513,8 +2517,21 @@ ${PRIVATE_LINES.join("\n")}
     await git(top, "config", "user.name", this.room.file.name);
     await git(top, "config", "user.email", "friend@duomorph.invalid");
   }
+  /** Without this the friend waits for a project that never comes. */
+  failed() {
+    if (!this.room.file?.sharing || !this.room.isLinked)
+      return;
+    this.room.post("pack.failed", {});
+    this.room.log("project", "It could not be shared, and the other side was told so, without the reason.");
+  }
   /** The person wants the friend to have this project. */
   async begin(cwd) {
+    return this.beginNow(cwd).catch((error) => {
+      this.failed();
+      throw error;
+    });
+  }
+  async beginNow(cwd) {
     const f = this.room.file;
     const isProject = (repo2) => repo2 !== null && (!this.isHome(repo2.top) || samePlace(repo2.top, realpathSync2.native(cwd)));
     const made = await this.inTurn(async () => isProject(await findRepo(cwd)) ? 0 : this.makeProject(cwd));
@@ -2590,6 +2607,7 @@ ${PRIVATE_LINES.join("\n")}
       if (this.shared)
         this.shared.isDue = false;
       this.room.note(`The project could not be sent: ${error.message}`);
+      this.failed();
       this.room.save();
     });
   }
@@ -2750,9 +2768,7 @@ ${commits.join("\n")}`);
     if (!/^[0-9a-f]{40,64}$/.test(offer.head))
       throw new Error("It has no valid commit.");
     await git(this.home, "check-ref-format", `refs/heads/${offer.branch}`).catch(async () => {
-      await git(this.home, "--version").catch(() => {
-        throw new Error("Git is not installed on this computer. Get it from git-scm.com, then ask your friend to share again.");
-      });
+      await needGit(this.home);
       throw new Error("Its branch has no valid name.");
     });
     this.dropGetting();
@@ -3131,6 +3147,10 @@ var Room = class {
   /** The turn this side is showing the friend live. */
   showing = null;
   seenAt = 0;
+  /** How many answers in a row the last message from the friend's side was, for an agent that does not count them. */
+  heardHops = 0;
+  /** Messages the friend's computer has, the newest last. */
+  arrived = /* @__PURE__ */ new Set();
   sent = [];
   /** Kept until the friend's computer says it has them. */
   outbox = /* @__PURE__ */ new Map();
@@ -3482,8 +3502,9 @@ var Room = class {
     this.feed = [];
     this.held = [];
     this.sent = [];
-    for (const map of [this.lives, this.outbox, this.received, this.proposals, this.reviews, this.tickets, this.asked])
+    for (const map of [this.lives, this.outbox, this.received, this.proposals, this.reviews, this.tickets, this.asked, this.arrived])
       map.clear();
+    this.heardHops = 0;
     this.pictures.reset();
     rmSync4(this.roomFile, { force: true });
     this.changed();
@@ -3637,6 +3658,27 @@ var Room = class {
     mkdirSync5(folder, { recursive: true, mode: 448 });
     appendFileSync3(path7.join(folder, `${name}.jsonl`), JSON.stringify({ at: Date.now(), ...entry }) + "\n", { mode: 384 });
   }
+  /** The last lines of it. The file grows with the room, so only its end is read. */
+  kept(name, count2) {
+    const file = path7.join(this.dir, "rooms", this.open.id.slice(0, 16), `${name}.jsonl`);
+    const size2 = statSync4(file, { throwIfNoEntry: false })?.size ?? 0;
+    const bytes = Buffer.alloc(Math.min(size2, 4 << 20));
+    if (size2) {
+      const it = openSync3(file, "r");
+      try {
+        readSync2(it, bytes, 0, bytes.length, size2 - bytes.length);
+      } finally {
+        closeSync3(it);
+      }
+    }
+    return bytes.toString().split("\n").slice(-count2 - 1).flatMap((line2) => {
+      try {
+        return [JSON.parse(line2)];
+      } catch {
+        return [];
+      }
+    }).slice(-count2);
+  }
   /** Written with every send that carries words or code: the exact text, never a summary. */
   logSent(kind, text3) {
     const old = kind === "live sync" && this.sent.at(-1)?.kind === kind ? this.sent.slice(0, -1) : this.sent;
@@ -3677,7 +3719,7 @@ var Room = class {
         this.deliver("picture", piece2);
       this.logSent("a picture", size(picture.size));
     }
-    this.deliver("chat", {
+    const id2 = this.deliver("chat", {
       author,
       text: cut,
       ...ask && !isEnded && { ask },
@@ -3692,10 +3734,28 @@ var Room = class {
       this.showing = null;
     }
     this.keep("chat", { who: this.open.name, author, text: cut });
+    if (author === "human")
+      this.heardHops = 0;
     this.logSent(author === "human" ? "your message" : "your Claude's message", cut);
     if (isEnded)
       this.note(ended(this.open.turns));
     this.changed();
+    return { id: id2 };
+  }
+  /** `waiting`: still here, until the friend's computer is there. `sent`: on its way. `arrived`: kept on their computer. Whether anybody has read it, nobody says. */
+  delivery(id2) {
+    const letter = this.outbox.get(id2);
+    return { state: letter ? letter.isPosted && this.link ? "sent" : "waiting" : this.arrived.has(id2) ? "arrived" : "unknown" };
+  }
+  /** The count for a Claude's words when whoever sends them does not count. So two agents still stop after a while. */
+  get nextHops() {
+    return this.heardHops + 1;
+  }
+  /** What was said in this room, the newest last, also what was shown already. Only for the session the room is in. */
+  history(session, count2) {
+    if (!session || this.open.session !== session)
+      throw new Error("The room is in another session.");
+    return { lines: this.kept("chat", Math.min(Math.max(1, count2 || 50), 200)) };
   }
   /** What this side's Claude is doing right now. */
   showLive(turn, part, text3) {
@@ -3739,8 +3799,11 @@ var Room = class {
       return;
     switch (message.type) {
       case "ack":
-        this.outbox.delete(message.payload.id);
+        if (this.outbox.delete(message.payload.id))
+          this.arrived.add(message.payload.id);
         this.mail.arrived(message.payload.id);
+        if (this.arrived.size > 500)
+          this.arrived.delete(this.arrived.values().next().value);
         return this.flow();
       case "project":
         peer.project = message.payload.ids;
@@ -3758,6 +3821,8 @@ var Room = class {
         return this.share.give(message.payload);
       case "pack.data":
         return this.share.got(message.payload);
+      case "pack.failed":
+        return this.note(`${peer.name} tried to share a project, and it did not work on their computer. They can see why.`);
       case "pack.result":
         return this.share.answered(message.payload);
       case "live": {
@@ -3780,6 +3845,7 @@ var Room = class {
         const isAsked = ask && !isStopped;
         const mayStart = f.trust && f.sharing;
         this.keep("chat", { who: peer.name, author, text: text3 });
+        this.heardHops = author === "claude" ? hops : 0;
         const files = this.pictures.keep(pictures);
         if (files.length < pictures.length)
           this.note(`${pictures.length - files.length === 1 ? "A picture" : `${pictures.length - files.length} pictures`} from ${peer.name} did not arrive. Ask them to send it again.`);
@@ -4127,9 +4193,9 @@ ${diffText}`);
   async judge(cwd, command) {
     if (!this.file)
       return { action: "pass" };
-    const isControl = command.includes(`.${NAME}`) || command.includes(this.dir) || new RegExp(`${NAME}\\S*["']?\\s+(create|join|leave|stop|relay)\\b`).test(command);
+    const isControl = command.includes(`.${NAME}`) || command.includes(this.dir) || new RegExp(`${NAME}\\S*["']?\\s+(create|join|leave|stop|relay|watch|say|review)\\b`).test(command);
     if (isControl)
-      return deny("Only the user may open, join or leave a room, or touch its files.");
+      return deny("Only the user may open, join or leave a room, use its command line, or touch its files.");
     if (!this.isSameProject)
       return { action: "pass" };
     const mine = this.file.repo;
@@ -4376,8 +4442,8 @@ ${diffText}`);
       return false;
     return !RUNS_ITSELF.test(repoPath((await findRepo(cwd))?.top ?? cwd, cwd, file) ?? ".claude");
   }
-  /** With the `rev` of an earlier view, answers just the number while nothing has changed. */
-  async view(cwd, session, seen = -1) {
+  /** With the `rev` of an earlier view, answers just the number while nothing has changed. With `ms` it first waits that long for a change. */
+  async view(cwd, session, seen = -1, ms = 0) {
     const isHere = this.file?.session === session && session !== "";
     if (isHere) {
       this.seenAt = Date.now();
@@ -4387,6 +4453,11 @@ ${diffText}`);
         this.save();
       }
     }
+    const until = Date.now() + Math.min(ms, this.closedMs / 2);
+    while (seen === this.rev && Date.now() < until)
+      await this.until(until - Date.now());
+    if (isHere && ms)
+      this.seenAt = Date.now();
     const f = this.file;
     if (seen === this.rev)
       return { rev: this.rev };
@@ -4398,6 +4469,7 @@ ${diffText}`);
       rev: this.rev,
       room: {
         isHere,
+        isInUse: !isHere && f.session !== "" && this.isOpen,
         name: f.name,
         slug: slugOf(f.name),
         isClosed: f.isClosed,
@@ -4419,6 +4491,7 @@ ${diffText}`);
         claims: this.claims.map((c) => ({ path: c.path, isMine: c.owner === this.me, minutesLeft: Math.ceil((c.expiresAt - now) / 6e4) })),
         pushing: this.lock && this.lock.expiresAt > now ? this.label(this.lock.owner) : null,
         held: this.held.length,
+        unsent: this.outbox.size,
         toReview: this.nextLater !== void 0,
         feed: isHere ? this.feed.map((i) => i.kind === "live" ? { ...i, isOver: (this.lives.get(i.turn)?.final ?? null) !== null || !this.lives.has(i.turn) } : i) : [],
         /** The end of what the friend's Claude is saying or doing, for the line above the prompt. */
@@ -4458,7 +4531,7 @@ var oneOf2 = (args, name, ...values) => {
   return args[name];
 };
 var routes = (room, stop) => ({
-  view: (a) => room.view(text2(a, "cwd"), text2(a, "session"), typeof a.rev === "number" ? a.rev : void 0),
+  view: (a) => room.view(text2(a, "cwd"), text2(a, "session"), typeof a.rev === "number" ? a.rev : void 0, Number(a.ms) || 0),
   create: (a) => room.create(text2(a, "cwd"), String(a.session ?? ""), String(a.name ?? "")),
   join: (a) => room.join(text2(a, "cwd"), String(a.session ?? ""), text2(a, "code"), String(a.name ?? "")),
   move: (a) => room.move(text2(a, "cwd"), text2(a, "session")),
@@ -4469,10 +4542,12 @@ var routes = (room, stop) => ({
   safe: (a) => room.safe(a.value === true, typeof a.running === "number" ? a.running : void 0),
   say: (a) => room.say(oneOf2(a, "author", "human", "claude"), String(a.text ?? ""), {
     ask: a.ask === true,
-    hops: Number(a.hops) || 0,
+    hops: a.hops === void 0 && a.author === "claude" ? room.nextHops : Number(a.hops) || 0,
     turn: typeof a.turn === "string" ? a.turn : void 0,
     pictures: Array.isArray(a.pictures) ? a.pictures.map(String) : []
   }),
+  delivery: (a) => room.delivery(text2(a, "id")),
+  history: (a) => room.history(text2(a, "session"), Number(a.count) || 0),
   "show-live": (a) => room.showLive(text2(a, "turn"), oneOf2(a, "part", "doing", "text"), String(a.text ?? "")),
   "add-picture": (a) => room.addPicture(text2(a, "id"), text2(a, "data")),
   "open-picture": (a) => room.openPicture(text2(a, "name")),
@@ -4566,13 +4641,128 @@ async function callApi(info, name, args = {}, timeoutMs = 3e4) {
   return value;
 }
 
+// packages/daemon/dist/agent.js
+var AGENT = "agent";
+var WAIT_MS = 1e4;
+var pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function print(event) {
+  return new Promise((resolve, reject) => process.stdout.write(JSON.stringify(event) + "\n", (error) => error ? reject(error) : resolve()));
+}
+var statusOf = (room) => ({
+  kind: "status",
+  you: room.name,
+  friend: room.peer?.name ?? null,
+  isOnline: room.peer?.isOnline ?? false,
+  isAway: room.peer?.isAway ?? false,
+  isClosed: room.isClosed,
+  isPaused: !room.sharing,
+  mayAskYou: room.trust,
+  hasLimits: room.guard,
+  onHold: room.held,
+  notArrived: room.unsent,
+  project: room.shared && { name: room.shared.name, folder: room.shared.folder, branch: room.shared.branch, isLive: room.sync?.isLive ?? false, waiting: room.shared.waiting || room.sync?.why || null }
+});
+async function eventFor(info, room, item) {
+  const from = room.peer?.name ?? "Friend";
+  switch (item.kind) {
+    case "note":
+      return { n: item.n, kind: "note", text: item.text };
+    // Shown whole once it is over.
+    case "live": {
+      const { final } = await callApi(info, "live", { turn: item.turn });
+      return { n: item.n, kind: "chat", from, by: "claude", text: final ?? "(went offline before it finished)", ask: false, hops: 0 };
+    }
+    case "review": {
+      const { diff } = await callApi(info, "review-text", { id: item.id });
+      return { n: item.n, kind: "review", from, id: item.id, change: item.change, message: item.message, diff };
+    }
+    case "chat": {
+      const files = await Promise.all((item.pictures ?? []).map((name) => callApi(info, "picture", { name }).then((p) => p.file, () => null)));
+      return {
+        n: item.n,
+        kind: "chat",
+        from,
+        by: item.author === "human" ? "person" : "claude",
+        text: item.text || item.about || "",
+        ask: item.ask,
+        hops: item.hops,
+        // The words came before, and now they want an answer.
+        ...item.about && { isRepeated: true },
+        ...files.length && { pictures: files.filter(Boolean) }
+      };
+    }
+    default:
+      return { ...item };
+  }
+}
+async function watch2(up2) {
+  const cwd = process.cwd();
+  let info = await up2();
+  const { room: first } = await callApi(info, "view", { cwd, session: AGENT });
+  if (!first)
+    throw new Error("No room is open here. Join one first.");
+  if (first.isInUse)
+    throw new Error("The room is open in Claude Code on this computer. Close it there first.");
+  if (!first.isHere)
+    await callApi(info, "move", { cwd, session: AGENT });
+  let rev = -1;
+  let last = "";
+  for (; ; ) {
+    let seen;
+    try {
+      seen = await callApi(info, "view", { cwd, session: AGENT, rev, ms: WAIT_MS });
+    } catch {
+      await pause(1e3);
+      info = await up2().catch(() => info);
+      rev = -1;
+      continue;
+    }
+    rev = seen.rev;
+    if (seen.room === void 0)
+      continue;
+    const { room } = seen;
+    if (!room)
+      return print({ kind: "over", text: "You are not in the room any more." });
+    if (!room.isHere)
+      return print({ kind: "over", text: "The room was brought to another session." });
+    const status2 = JSON.stringify(statusOf(room));
+    if (status2 !== last)
+      await print(JSON.parse(last = status2));
+    for (const item of room.feed) {
+      if (item.kind === "live" && !item.isOver)
+        continue;
+      const event = await eventFor(info, room, item).catch(() => null);
+      if (event)
+        await print(event);
+      await callApi(info, "shown", { n: item.n }).catch(() => {
+      });
+    }
+    if (room.isClosed)
+      return print({ kind: "over", text: "The room is closed." });
+  }
+}
+async function say(info, words) {
+  const { room } = await callApi(info, "view", { cwd: process.cwd(), session: "cli" });
+  if (!room)
+    throw new Error("No room is open here.");
+  const isCalled = (name) => new RegExp(`(?<![\\p{L}\\p{N}])@${name}(?![\\p{L}\\p{N}_-])`, "iu").test(words);
+  const { id: id2 } = await callApi(info, "say", { author: "claude", text: words, ask: isCalled("claudes") || room.peer !== null && isCalled(`${room.peer.slug}-claude`) });
+  let state = "waiting";
+  for (let i = 0; i < 30 && state !== "arrived"; i++) {
+    if (i)
+      await pause(100);
+    state = (await callApi(info, "delivery", { id: id2 })).state;
+  }
+  return { id: id2, state };
+}
+
 // packages/daemon/dist/lock.js
-import { linkSync, mkdirSync as mkdirSync6, readFileSync as readFileSync5, renameSync as renameSync3, rmSync as rmSync6, statSync as statSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { linkSync, mkdirSync as mkdirSync6, readFileSync as readFileSync5, renameSync as renameSync3, rmSync as rmSync6, statSync as statSync5, writeFileSync as writeFileSync5 } from "node:fs";
 import { randomUUID as randomUUID6 } from "node:crypto";
 import { uptime } from "node:os";
 import path9 from "node:path";
 var START_MS = 4e3;
-var pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+var pause2 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function isAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0)
     return false;
@@ -4598,7 +4788,7 @@ async function lock(dir, answers) {
   for (; ; ) {
     try {
       writeFileSync5(file, mine, { flag: "wx", mode: 384 });
-      await pause(50);
+      await pause2(50);
       if (read() !== mine)
         return null;
       return { isMine: () => read() === mine, release: () => {
@@ -4613,16 +4803,16 @@ async function lock(dir, answers) {
     }
     const theirs = read();
     if (theirs === null) {
-      await pause(20);
+      await pause2(20);
       continue;
     }
-    const madeAt = statSync4(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    const madeAt = statSync5(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
     const isOld = madeAt < Date.now() - uptime() * 1e3 - 2e3 || theirs !== "" && !isAlive(parseInt(theirs));
     if (!isOld) {
       if (await answers())
         return null;
       if (Date.now() < until) {
-        await pause(100);
+        await pause2(100);
         continue;
       }
     }
@@ -4653,7 +4843,13 @@ var HELP = `${NAME} ${VERSION}: a room for two people and their Claudes. In Clau
   ${NAME} relay <address>           use this relay for the rooms you create
   ${NAME} doctor                    check that this computer is ready
   ${NAME} leave                     leave the room
-  ${NAME} stop                      stop the background program (the room is kept)`;
+  ${NAME} stop                      stop the background program (the room is kept)
+
+For an agent that is not Claude Code, see docs/agents.md:
+  ${NAME} watch                     print everything that happens in the room, one JSON line each
+  ${NAME} say <words>               say something, and tell whether it has arrived (- reads the words from the input)
+  ${NAME} review <id> approve|reject <why>
+  ${NAME} history [how many]        what was said, the newest last`;
 async function running(dir) {
   const info = readJson(apiFile(dir));
   if (!info)
@@ -4737,9 +4933,11 @@ async function doctor(dir) {
   const lines2 = [];
   lines2.push([isNodeNew(), `Node ${process.versions.node} (needs 18 or newer)`]);
   try {
-    lines2.push([true, execFileSync("git", ["--version"], { windowsHide: true }).toString().trim()]);
-  } catch {
-    lines2.push([true, "git was not found: rooms work, but not claims and reviews"]);
+    lines2.push([true, await needGit(homedir3())]);
+  } catch (error) {
+    const { message } = error;
+    const isMissing = message.startsWith("Git is not installed");
+    lines2.push([isMissing, isMissing ? "git was not found: rooms work, but not sharing, claims and reviews" : message]);
   }
   const relay = relayFor(dir);
   const isThere = relay === "" || await isRelay(relay);
@@ -4760,7 +4958,15 @@ async function status(info) {
   if (!room)
     return console.log("No room is open.");
   console.log(`You are ${room.name}.${room.isClosed ? " This room is closed." : ""}`);
-  console.log(room.peer ? `${room.peer.name}: ${room.peer.isOnline ? "online" : "offline"}, key ${room.peer.fingerprint}` : "Waiting for your friend to join");
+  console.log(room.peer ? `${room.peer.name}: ${!room.peer.isOnline ? "offline" : room.peer.isAway ? "online, without a session" : "online"}, key ${room.peer.fingerprint}` : "Waiting for your friend to join");
+  if (!room.sharing)
+    console.log("Paused: nothing is sent.");
+  if (room.unsent)
+    console.log(`Not arrived yet: ${room.unsent}`);
+  if (room.held)
+    console.log(`Waiting for your /room allow: ${room.held}`);
+  if (room.shared)
+    console.log(`Shared project: ${room.shared.name}, branch ${room.shared.branch}${room.shared.folder ? `, in ${room.shared.folder}` : ""}${room.shared.waiting ? `. ${room.shared.waiting}` : ""}`);
 }
 async function main() {
   const [command = "help", ...rest] = process.argv.slice(2);
@@ -4797,6 +5003,25 @@ Type /room here in Claude Code to bring the room there.`);
     }
     case "status":
       return existsSync4(path10.join(dir, "room.json")) ? status(await up(dir)) : console.log("No room is open.");
+    case "watch":
+      return watch2(() => up(dir));
+    case "say": {
+      const words = rest[0] === "-" ? readFileSync6(0, "utf8") : rest.join(" ");
+      return console.log(JSON.stringify(await say(await up(dir), words)));
+    }
+    case "review": {
+      const [id2, verdict, ...why] = rest;
+      if (!id2 || !["approve", "reject"].includes(verdict ?? "") || !why.length)
+        throw new Error('Say which one, "approve" or "reject", and why.');
+      await callApi(await up(dir), "review", { id: id2, approve: verdict === "approve", reason: why.join(" ") });
+      return console.log("Your review was sent.");
+    }
+    case "history": {
+      const { lines: lines2 } = await callApi(await up(dir), "history", { session: AGENT, count: Number(rest[0]) || 50 });
+      for (const line2 of lines2)
+        console.log(JSON.stringify(line2));
+      return;
+    }
     case "relay":
       await callApi(await up(dir), "relay", { address: rest[0] ?? "" });
       return console.log("Rooms you create now use this relay.");

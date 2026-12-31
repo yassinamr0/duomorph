@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { cleanText, PACK_PIECE, type MessageType, type Payloads } from '@yassinamr0/duomorph-protocol'
 import {
-  branchOf, change, commitAt, EMPTY_TREE, exists, findRepo, git, gitSlow, gitWith, headOf, isAncestor, line, lines, list, mergeOf, parentsOf, projectIds, UNBORN, type Repo,
+  branchOf, change, commitAt, EMPTY_TREE, exists, findRepo, git, gitSlow, gitWith, headOf, isAncestor, line, lines, list, mergeOf, needGit, parentsOf, projectIds, UNBORN, type Repo,
 } from './git.js'
 import type { RoomFile } from './room.js'
 import { isAgain, isSynced, Staged, type Sync } from './sync.js'
@@ -125,7 +125,7 @@ export class Share {
 
   /** Makes a folder without git a project, with everything in it as the first commit. Answers with how many files that is. */
   private async makeProject(cwd: string): Promise<number> {
-    await git(this.home, '--version').catch(() => { throw new Error('Git is not installed on this computer, and sharing needs it. Get it from git-scm.com, install it, then close Claude Code and open it again.') })
+    await needGit(this.home)
     const folder = realpathSync.native(cwd)
     const above = path.dirname(folder)
     if (above === folder || this.isHome(folder)) throw new Error('This would share your whole home folder. Open the folder of the project first.')
@@ -168,8 +168,20 @@ export class Share {
     await git(top, 'config', 'user.email', 'friend@duomorph.invalid')
   }
 
+  /** Without this the friend waits for a project that never comes. */
+  private failed() {
+    if (!this.room.file?.sharing || !this.room.isLinked) return
+    this.room.post('pack.failed', {})
+    this.room.log('project', 'It could not be shared, and the other side was told so, without the reason.')
+  }
   /** The person wants the friend to have this project. */
-  async begin(cwd: string): Promise<{ name: string; branch: string; bytes: number; changed: number; secrets: string[]; made: number }> {
+  async begin(cwd: string): ReturnType<Share['beginNow']> {
+    return this.beginNow(cwd).catch(error => {
+      this.failed()
+      throw error
+    })
+  }
+  private async beginNow(cwd: string): Promise<{ name: string; branch: string; bytes: number; changed: number; secrets: string[]; made: number }> {
     const f = this.room.file!
     const isProject = (repo: Repo | null) => repo !== null && (!this.isHome(repo.top) || samePlace(repo.top, realpathSync.native(cwd)))
     // One after the other, so that a button pressed twice does not find a project that is half made.
@@ -236,6 +248,7 @@ export class Share {
       this.dropSending()
       if (this.shared) this.shared.isDue = false
       this.room.note(`The project could not be sent: ${(error as Error).message}`)
+      this.failed()
       this.room.save()
     })
   }
@@ -377,7 +390,7 @@ export class Share {
     if (offer.size > MAX_PACK) throw new Error(tooBig(offer.size))
     if (!/^[0-9a-f]{40,64}$/.test(offer.head)) throw new Error('It has no valid commit.')
     await git(this.home, 'check-ref-format', `refs/heads/${offer.branch}`).catch(async () => {
-      await git(this.home, '--version').catch(() => { throw new Error('Git is not installed on this computer. Get it from git-scm.com, then ask your friend to share again.') })
+      await needGit(this.home)
       throw new Error('Its branch has no valid name.')
     })
     this.dropGetting()

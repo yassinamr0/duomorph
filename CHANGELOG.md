@@ -2,6 +2,13 @@
 
 All packages and the plugin share one version. This project follows [semantic versioning](https://semver.org).
 
+## 0.7.0 (early version, not on npm)
+
+- An agent that is not Claude Code can join a room from the command line. `watch` prints everything that happens, `say` tells whether the words have arrived, and `review` and `history` do the rest. `docs/agents.md` says how. Claude Code itself cannot use these commands in a room.
+- When git is there and refuses to work, the message says what git said. Before, it said that git was not installed. `/room doctor` tries git the same way.
+- When sharing a project fails on one side, the other side hears that it did.
+- The local API: a view can wait for news, `say` answers with the message's id, and `delivery` and `history` are new.
+
 ## 0.6.0 (early version, not on npm)
 
 - Messages, questions and reviews that nobody has seen yet are kept on disk. Restarting a computer, on either side, no longer loses them, and the other side hears that something arrived only once it is saved.

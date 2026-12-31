@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { AGENT, say, watch } from './agent.js'
 import { apiFile, callApi, serveApi, type ApiInfo } from './api.js'
 import { dataDir, isOlder, logFile, logProblem, NAME, problems, readJson, VERSION } from './config.js'
+import { needGit } from './git.js'
 import { isRelay } from './link.js'
 import { lock } from './lock.js'
 import { relayFor, Room } from './room.js'
@@ -20,7 +22,13 @@ const HELP = `${NAME} ${VERSION}: a room for two people and their Claudes. In Cl
   ${NAME} relay <address>           use this relay for the rooms you create
   ${NAME} doctor                    check that this computer is ready
   ${NAME} leave                     leave the room
-  ${NAME} stop                      stop the background program (the room is kept)`
+  ${NAME} stop                      stop the background program (the room is kept)
+
+For an agent that is not Claude Code, see docs/agents.md:
+  ${NAME} watch                     print everything that happens in the room, one JSON line each
+  ${NAME} say <words>               say something, and tell whether it has arrived (- reads the words from the input)
+  ${NAME} review <id> approve|reject <why>
+  ${NAME} history [how many]        what was said, the newest last`
 
 async function running(dir: string): Promise<ApiInfo | null> {
   const info = readJson<ApiInfo>(apiFile(dir))
@@ -103,9 +111,11 @@ async function doctor(dir: string) {
   const lines: [boolean, string][] = []
   lines.push([isNodeNew(), `Node ${process.versions.node} (needs 18 or newer)`])
   try {
-    lines.push([true, execFileSync('git', ['--version'], { windowsHide: true }).toString().trim()])
-  } catch {
-    lines.push([true, 'git was not found: rooms work, but not claims and reviews'])
+    lines.push([true, await needGit(homedir())])
+  } catch (error) {
+    const { message } = error as Error
+    const isMissing = message.startsWith('Git is not installed')
+    lines.push([isMissing, isMissing ? 'git was not found: rooms work, but not sharing, claims and reviews' : message])
   }
   const relay = relayFor(dir)
   const isThere = relay === '' || await isRelay(relay)
@@ -123,7 +133,11 @@ async function status(info: ApiInfo) {
   const { room } = await callApi(info, 'view', { cwd: process.cwd(), session: 'cli' })
   if (!room) return console.log('No room is open.')
   console.log(`You are ${room.name}.${room.isClosed ? ' This room is closed.' : ''}`)
-  console.log(room.peer ? `${room.peer.name}: ${room.peer.isOnline ? 'online' : 'offline'}, key ${room.peer.fingerprint}` : 'Waiting for your friend to join')
+  console.log(room.peer ? `${room.peer.name}: ${!room.peer.isOnline ? 'offline' : room.peer.isAway ? 'online, without a session' : 'online'}, key ${room.peer.fingerprint}` : 'Waiting for your friend to join')
+  if (!room.sharing) console.log('Paused: nothing is sent.')
+  if (room.unsent) console.log(`Not arrived yet: ${room.unsent}`)
+  if (room.held) console.log(`Waiting for your /room allow: ${room.held}`)
+  if (room.shared) console.log(`Shared project: ${room.shared.name}, branch ${room.shared.branch}${room.shared.folder ? `, in ${room.shared.folder}` : ''}${room.shared.waiting ? `. ${room.shared.waiting}` : ''}`)
 }
 
 async function main() {
@@ -148,6 +162,22 @@ async function main() {
       return console.log(`${joined.peer ? `Joined ${joined.peer}'s room.` : 'Joined. Your friend is not there yet: it connects by itself when they are.'}\n\n${OPEN_NOTE}\n\nType /room here in Claude Code to bring the room there.`)
     }
     case 'status': return existsSync(path.join(dir, 'room.json')) ? status(await up(dir)) : console.log('No room is open.')
+    case 'watch': return watch(() => up(dir))
+    case 'say': {
+      const words = rest[0] === '-' ? readFileSync(0, 'utf8') : rest.join(' ')
+      return console.log(JSON.stringify(await say(await up(dir), words)))
+    }
+    case 'review': {
+      const [id, verdict, ...why] = rest
+      if (!id || !['approve', 'reject'].includes(verdict ?? '') || !why.length) throw new Error('Say which one, "approve" or "reject", and why.')
+      await callApi(await up(dir), 'review', { id, approve: verdict === 'approve', reason: why.join(' ') })
+      return console.log('Your review was sent.')
+    }
+    case 'history': {
+      const { lines } = await callApi(await up(dir), 'history', { session: AGENT, count: Number(rest[0]) || 50 })
+      for (const line of lines) console.log(JSON.stringify(line))
+      return
+    }
     case 'relay':
       await callApi(await up(dir), 'relay', { address: rest[0] ?? '' })
       return console.log('Rooms you create now use this relay.')

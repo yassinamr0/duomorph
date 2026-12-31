@@ -37,6 +37,8 @@ export type Payloads = {
   'pack.data': { id: string; at: number; data: string }
   /** `part`: what the pack builds on is missing here. `held`: the person has to allow it first. `off`: they do not want it. */
   'pack.result': { id: string; status: 'ok' | 'held' | 'part' | 'off' | 'no'; reason: string }
+  /** From 0.7 on: the other side tried to share a project and could not. What went wrong stays there, as it can hold names of folders. */
+  'pack.failed': Record<string, never>
   /**
    * Live sync, from 0.5 on. The guest is ready, has everything of `id` up to number `seq`, and knows these commits.
    * The host answers with `sync.start`, and with all that came after it. `base` is a commit to begin from when the two do not know each other's numbers.
@@ -121,6 +123,7 @@ const CHECKS: { [K in MessageType]: Check } = {
   'pack.want': object({ id, at: count }),
   'pack.data': object({ id, at: count, data: piece }),
   'pack.result': object({ id, status: oneOf('ok', 'held', 'part', 'off', 'no'), reason }),
+  'pack.failed': empty,
   'sync.open': object({ id: text(64), seq: count, heads: listOf(oid, 5) }),
   'sync.start': object({ id, base: maybe(oid) }),
   'sync.set': syncFiles,

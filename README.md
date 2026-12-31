@@ -8,7 +8,7 @@ One of you gets a code, the other types it, and that is the whole setup. There i
 
 > **Only open a room with someone you trust completely.** Everything is on by default: your friend and their Claude can have your Claude do anything it can do on your computer, and they see what you type and what it does. `/room safe on` limits that.
 
-> **Status: 0.6, an early version.** Two people, one room. It is tested with two real Claudes on one computer, and not yet between two homes or on a Mac. Please report what goes wrong.
+> **Status: 0.7, an early version.** Two people, one room. It is tested with two real Claudes on one computer, and not yet between two homes or on a Mac. Please report what goes wrong.
 
 ## Quick start
 
@@ -117,7 +117,7 @@ Only simple forms are accepted: `git commit -m "..."` and `git push <remote> <cu
 
 ## What leaves your computer
 
-- **To your friend:** what you type in the room and the pictures you paste there, your Claude's replies, what it does while it works (such as "Editing form.js"), and the changes it proposes. `/room sent` shows every word. With `/room share` also the commits of that project, whole, with everything that was ever committed on that branch, and every file you save there. `/room sent` lists the names of those.
+- **To your friend:** what you type in the room and the pictures you paste there, your Claude's replies, what it does while it works (such as "Editing form.js"), and the changes it proposes. `/room sent` shows every word. With `/room share` also the commits of that project, whole, with everything that was ever committed on that branch, and every file you save there. `/room sent` lists the names of those. When sharing fails on your side, your friend hears that it did, and not why.
 - **Through the relay:** the same, encrypted. Two home computers cannot reach each other directly, so both connect to a small [relay](relay) that passes the messages on. It cannot read them, stores nothing and keeps no logs. It does see your addresses and when you talk. You can run your own.
 - **Not copied by itself:** other files and the output of commands. Keys that Claude Code recognises are masked in words, but not in pictures. But a reply can quote anything, and in an open room your friend can ask your Claude for any file it can read.
 - **To Anthropic:** as always with Claude Code, each Claude sends what it reads to Anthropic. That includes what your friend's side sends you.
@@ -145,6 +145,8 @@ See [SECURITY.md](SECURITY.md) for how it works and what it does not protect aga
 | [`packages/daemon`](packages/daemon) | The background program and command line. For npm as `@yassinamr0/duomorph` |
 | [`plugin`](plugin) | The Claude Code plugin. It carries its own exact copy of the daemon and downloads nothing |
 | [`relay`](relay) | The relay, for Cloudflare or your own server |
+
+Another agent than Claude Code can be in a room too. See [docs/agents.md](docs/agents.md).
 
 Want to help? Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
