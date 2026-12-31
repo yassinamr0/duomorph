@@ -113,7 +113,8 @@ async function play(t, seed, steps = 45) {
         await side.sync.clashText(file)
         const other = Object.values(sides).find(s => s !== side)
         const theirs = existsSync(path.join(other.top, file)) ? read(other, file) : ''
-        const mine = read(side, file)
+        // Its owner may have taken it away just now.
+        const mine = existsSync(path.join(side.top, file)) ? read(side, file) : ''
         const isIn = new Set(mine.split('\n'))
         write(side, file, mine + theirs.split('\n').filter(l => l && !isIn.has(l)).map(l => `${l}\n`).join(''))
         await side.sync.solve(file, 'edited')
