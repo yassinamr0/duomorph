@@ -834,7 +834,8 @@ export class Room {
 
   shown(n: number) {
     this.feed = this.feed.filter(item => item.n !== n)
-    this.saveMailSoon()
+    // At once, or a request could be carried out twice after a power cut.
+    this.saveMail()
     this.changed()
   }
   /** The pieces of a live turn from number `from` on, waiting for up to `ms` when there are none yet. */
