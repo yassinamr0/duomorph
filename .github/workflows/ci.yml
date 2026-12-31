@@ -48,7 +48,7 @@ jobs:
       - run: npm run build
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: '${{ matrix.node }}' }
-      - run: node --test packages/daemon/test/daemon.test.mjs packages/daemon/test/room.test.mjs packages/daemon/test/live.test.mjs relay/test/own-socket.test.mjs
+      - run: node --test packages/daemon/test/daemon.test.mjs packages/daemon/test/room.test.mjs packages/daemon/test/restart.test.mjs packages/daemon/test/lock.test.mjs packages/daemon/test/live.test.mjs relay/test/own-socket.test.mjs
 
   plugin:
     runs-on: ubuntu-latest
