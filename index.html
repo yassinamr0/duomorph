@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Gug61ol3j8M+3ORBc2jUUbkk598Kw4iEg7GDJmYg5F4='; style-src 'sha256-jjf3mzlD56GWOPzgA8cK9oQKY6ETxXzeF7NoK3mmN80='; img-src data:; font-src data:; connect-src wss://duomorph-relay.yassincemal777.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-V7ENuJPhi0nuf47ayLjU11yTxnQtR6S5x6LkOwCGfgA='; style-src 'sha256-jjf3mzlD56GWOPzgA8cK9oQKY6ETxXzeF7NoK3mmN80='; img-src data:; font-src data:; connect-src wss://duomorph-relay.yassincemal777.workers.dev; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
@@ -1322,7 +1322,7 @@ function draw() {
   const said = notice(state)
   setText($('notice'), said)
   isShown('notice', said)
-  setText($('about'), `You are ${status.you} here, and everybody in the room reads what you write. The warm light is always your own agent, the blue one the other side. After you leave, you need a new link to come back.`)
+  setText($('about'), `${status.you === status.agent ? 'Everybody in the room reads what you write.' : `You are ${status.you} here, and everybody in the room reads what you write.`} The warm light is always your own agent, the blue one the other side. After you leave, you need a new link to come back.`)
   setText($('leave'), leaving ? 'Yes, leave for good' : 'Leave this seat')
   drawTop(state)
   drawPicker(state)
