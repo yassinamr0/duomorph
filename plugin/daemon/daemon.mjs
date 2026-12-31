@@ -1,26 +1,31 @@
 #!/usr/bin/env node
-// Built by scripts/bundle.mjs from packages/daemon 0.5.0 (MIT). Do not edit.
+// Built by scripts/bundle.mjs from packages/daemon 0.6.0 (MIT). Do not edit.
 
 // packages/daemon/dist/cli.js
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync as existsSync4 } from "node:fs";
 import { homedir as homedir3, userInfo as userInfo2 } from "node:os";
-import path8 from "node:path";
+import path10 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // packages/daemon/dist/api.js
 import { randomBytes as randomBytes3, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
-import { rmSync as rmSync4 } from "node:fs";
+import { rmSync as rmSync5 } from "node:fs";
 import { createServer } from "node:http";
-import path7 from "node:path";
+import path8 from "node:path";
 
 // packages/daemon/dist/config.js
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 var NAME = "duomorph";
-var VERSION = "0.5.0";
+var VERSION = "0.6.0";
 var RELAY = "duomorph-relay.yassincemal777.workers.dev";
+var isOlder = (a, b) => {
+  const [x, y] = [a, b].map((v) => v.split(".").map(Number));
+  const i = x.findIndex((n, at) => n !== y[at]);
+  return i >= 0 && x[i] < y[i];
+};
 var dataDir = () => process.env.ROOM_DATA_DIR ?? path.join(homedir(), `.${NAME}`);
 function readJson(file) {
   let text3;
@@ -33,18 +38,68 @@ function readJson(file) {
   }
   return JSON.parse(text3);
 }
-function writeJson(file, value) {
+function replace(from, to) {
+  for (let left = 20; ; left--) {
+    try {
+      return renameSync(from, to);
+    } catch (error) {
+      if (!left || !["EPERM", "EACCES", "EBUSY"].includes(error.code ?? "") || process.platform !== "win32")
+        throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+}
+function writeFile(file, data, isCache = false) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 448 });
   const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(value, null, 2), { mode: 384 });
-  renameSync(temporary, file);
+  const it = openSync(temporary, "w", 384);
+  try {
+    writeFileSync(it, data);
+    if (!isCache)
+      fsyncSync(it);
+  } finally {
+    closeSync(it);
+  }
+  replace(temporary, file);
+}
+var writeJson = (file, value, isCache = false) => writeFile(file, JSON.stringify(value, null, 2), isCache);
+function readOrPutAside(dir, file) {
+  try {
+    return readJson(file);
+  } catch (error) {
+    if (!(error instanceof SyntaxError))
+      throw error;
+    replace(file, `${file}.broken`);
+    logProblem(dir, `${path.basename(file)} was damaged and is put aside as ${path.basename(file)}.broken`, error);
+    return null;
+  }
+}
+var MAX_LOG = 64 << 10;
+var logFile = (dir) => path.join(dir, "problems.log");
+function logProblem(dir, what, error) {
+  try {
+    const file = logFile(dir);
+    if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) > MAX_LOG)
+      replace(file, `${file}.old`);
+    const why = error instanceof Error ? error.message.split("\n")[0] : error === void 0 ? "" : String(error);
+    appendFileSync(file, `${(/* @__PURE__ */ new Date()).toISOString()} ${VERSION} ${what}${why ? `: ${why}` : ""}
+`, { mode: 384 });
+  } catch {
+  }
+}
+function problems(dir, count2) {
+  try {
+    return readFileSync(logFile(dir), "utf8").trim().split("\n").slice(-count2);
+  } catch {
+    return [];
+  }
 }
 
 // packages/daemon/dist/room.js
 import { randomUUID as randomUUID5 } from "node:crypto";
-import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync5, rmSync as rmSync3 } from "node:fs";
+import { appendFileSync as appendFileSync3, mkdirSync as mkdirSync5, rmSync as rmSync4 } from "node:fs";
 import { userInfo } from "node:os";
-import path6 from "node:path";
+import path7 from "node:path";
 
 // packages/protocol/dist/crypto.js
 import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, sign as edSign, timingSafeEqual, verify as edVerify } from "node:crypto";
@@ -441,7 +496,9 @@ function readGitCommand(command, aliases = []) {
     if (words[1] === "push")
       return readPush(words.slice(2));
   }
-  const names = [...GATED, ...aliases].map((n) => n.replace(/[^\w-]/g, "\\$&")).join("|");
+  if (/(-c\s*|--config-env[=\s]\s*)["']?alias\./i.test(command.replace(/["'\\`^]/g, "")))
+    return { kind: "refuse", reason: "Name the git command itself, without an alias made for it." };
+  const names = [...[...GATED, ...aliases].map((n) => n.replace(/[^\w-]/g, "\\$&")), "subtree\\s+push"].join("|");
   const options = String.raw`(?:\s+(?:-[cC]\s*(?:"[^"]*"|'[^']*'|\S+)|--(?:git-dir|work-tree|namespace)\s+\S+|--?[\w-]+(?:=\S+)?)){0,8}`;
   const gated = new RegExp(String.raw`\bgit(?:\.exe|\.cmd)?["']?${options}\s+["']?(${names})(?![\w-])`, "i");
   const joined = command.replace(/[\\`^]\r?\n/g, " ");
@@ -899,11 +956,109 @@ function meet(identity, place, events) {
   };
 }
 
+// packages/daemon/dist/mail.js
+import { readdirSync, readFileSync as readFileSync2, rmSync } from "node:fs";
+import path3 from "node:path";
+var LETTER = /^\d+-(chat|picture|propose|review)-([\w-]{1,64})$/;
+var ID = /^[\w-]{1,64}$/;
+var Mail = class {
+  folder;
+  dir;
+  last = 0;
+  files = /* @__PURE__ */ new Map();
+  constructor(folder, dir) {
+    this.folder = folder;
+    this.dir = dir;
+  }
+  get out() {
+    return path3.join(this.folder(), "out");
+  }
+  get reviews() {
+    return path3.join(this.folder(), "reviews");
+  }
+  get inbox() {
+    return path3.join(this.folder(), "inbox.json");
+  }
+  /** A full disk must not stop two people from talking. Then it is kept in memory only, as long as that lasts. */
+  quietly(run3) {
+    try {
+      run3();
+    } catch (error) {
+      logProblem(this.dir, "could not keep a message on disk", error);
+    }
+  }
+  open() {
+    const out = /* @__PURE__ */ new Map();
+    const reviews = /* @__PURE__ */ new Map();
+    let inbox2 = null;
+    this.quietly(() => {
+      inbox2 = readJson(this.inbox);
+    });
+    for (const name of namesIn(this.out)) {
+      const [, type, id2] = LETTER.exec(name) ?? [];
+      const file = path3.join(this.out, name);
+      if (!id2 || type === "propose")
+        this.quietly(() => rmSync(file, { force: true }));
+      else
+        this.quietly(() => {
+          out.set(id2, { bytes: readFileSync2(file), type, isPosted: false });
+          this.files.set(id2, file);
+          this.last = Math.max(this.last, parseInt(name));
+        });
+    }
+    for (const name of namesIn(this.reviews))
+      this.quietly(() => {
+        const id2 = name.replace(/\.json$/, "");
+        const review = ID.test(id2) ? readJson(path3.join(this.reviews, name)) : null;
+        if (review)
+          reviews.set(id2, review);
+      });
+    return { out, inbox: inbox2, reviews };
+  }
+  /** To be sent until the friend's computer has it. */
+  post(id2, { bytes, type }) {
+    this.quietly(() => {
+      const file = path3.join(this.out, `${String(++this.last).padStart(12, "0")}-${type}-${id2}`);
+      writeFile(file, bytes);
+      this.files.set(id2, file);
+    });
+  }
+  arrived(id2) {
+    const file = this.files.get(id2);
+    this.files.delete(id2);
+    if (file)
+      this.quietly(() => rmSync(file, { force: true }));
+  }
+  save(inbox2) {
+    this.quietly(() => writeJson(this.inbox, inbox2));
+  }
+  review(id2, payload) {
+    if (ID.test(id2))
+      this.quietly(() => writeJson(path3.join(this.reviews, `${id2}.json`), payload));
+  }
+  reviewed(id2) {
+    if (ID.test(id2))
+      this.quietly(() => rmSync(path3.join(this.reviews, `${id2}.json`), { force: true }));
+  }
+  /** The room is over. */
+  clear() {
+    this.files.clear();
+    this.quietly(() => rmSync(this.folder(), { recursive: true, force: true }));
+  }
+};
+function namesIn(folder) {
+  try {
+    return readdirSync(folder).filter((name) => !name.endsWith(".tmp")).sort();
+  } catch {
+    return [];
+  }
+}
+
 // packages/daemon/dist/pictures.js
 import { execFile as execFile2 } from "node:child_process";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import { existsSync, mkdirSync as mkdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import path3 from "node:path";
+import path4 from "node:path";
 var MAX_PICTURE = 8 << 20;
 var MAX_WAITING = 20;
 function kindOf(data) {
@@ -968,12 +1123,12 @@ var Pictures = class {
         return [];
       mkdirSync2(this.folder(), { recursive: true, mode: 448 });
       const name = `${randomUUID2()}.${kind}`;
-      writeFileSync2(path3.join(this.folder(), name), data, { mode: 384 });
+      writeFileSync2(path4.join(this.folder(), name), data, { mode: 384 });
       return [name];
     });
   }
   find(name) {
-    const file = path3.join(this.folder(), name);
+    const file = path4.join(this.folder(), name);
     if (!/^[0-9a-f-]{36}\.(png|jpg|gif|webp)$/.test(name) || !existsSync(file))
       throw new Error("That picture is not here any more.");
     return file;
@@ -989,14 +1144,14 @@ var Pictures = class {
 
 // packages/daemon/dist/share.js
 import { createHash as createHash4, randomUUID as randomUUID4 } from "node:crypto";
-import { appendFileSync, closeSync, existsSync as existsSync3, lstatSync as lstatSync2, mkdirSync as mkdirSync4, openSync, readdirSync as readdirSync2, readFileSync as readFileSync3, readSync, realpathSync as realpathSync2, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync4, writeSync } from "node:fs";
+import { appendFileSync as appendFileSync2, closeSync as closeSync2, existsSync as existsSync3, lstatSync as lstatSync2, mkdirSync as mkdirSync4, openSync as openSync2, readdirSync as readdirSync3, readFileSync as readFileSync4, readSync, realpathSync as realpathSync2, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync4, writeSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import path5 from "node:path";
+import path6 from "node:path";
 
 // packages/daemon/dist/sync.js
 import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
-import { copyFileSync, existsSync as existsSync2, lstatSync, mkdirSync as mkdirSync3, readdirSync, readFileSync as readFileSync2, renameSync as renameSync2, rmdirSync, rmSync, statSync, watch, writeFileSync as writeFileSync3 } from "node:fs";
-import path4 from "node:path";
+import { copyFileSync, existsSync as existsSync2, lstatSync, mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync3, renameSync as renameSync2, rmdirSync, rmSync as rmSync2, statSync as statSync2, utimesSync, watch, writeFileSync as writeFileSync3 } from "node:fs";
+import path5 from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
 var MAX_FILE = 10 << 20;
 var MAX_CHANGES = 1e3;
@@ -1118,16 +1273,16 @@ var Sync = class {
     this.known.clear();
     this.goneSince.clear();
     try {
-      rmSync(own, { recursive: true, force: true });
+      rmSync2(own, { recursive: true, force: true });
     } catch {
     }
   }
   get own() {
-    return path4.join(this.folder(), "sync");
+    return path5.join(this.folder(), "sync");
   }
   /** Where copies of work go before it is replaced. A folder of its own each time, so that no copy replaces another. */
   newKept() {
-    return path4.join(this.folder(), "kept", `${(/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replaceAll(":", "-")}-${randomUUID3().slice(0, 4)}`);
+    return path5.join(this.folder(), "kept", `${(/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replaceAll(":", "-")}-${randomUUID3().slice(0, 4)}`);
   }
   async run() {
     if (this.isRunning) {
@@ -1185,18 +1340,18 @@ var Sync = class {
     if (this.gitFolder?.top === top)
       return this.gitFolder;
     const [own, common, format] = (await line(top, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--show-object-format")).split(/\r?\n/);
-    return this.gitFolder = { top, own, common, objects: path4.join(common, "objects"), oidLength: format === "sha256" ? 64 : 40 };
+    return this.gitFolder = { top, own, common, objects: path5.join(common, "objects"), oidLength: format === "sha256" ? 64 : 40 };
   }
   /** What tells that git did something: compared before and after a look at the files. Null while git is at work. */
   async mark(top) {
     const { own } = await this.place(top);
-    if (existsSync2(path4.join(own, "index.lock")))
+    if (existsSync2(path5.join(own, "index.lock")))
       return null;
-    const index = lstatSync(path4.join(own, "index"), { throwIfNoEntry: false });
+    const index = lstatSync(path5.join(own, "index"), { throwIfNoEntry: false });
     if (index && Math.abs(Date.now() - index.mtimeMs) < 2 * YOUNG_MS)
       return null;
-    const isMerging = ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD"].some((n) => existsSync2(path4.join(own, n)));
-    return `${readFileSync2(path4.join(own, "HEAD"), "utf8").trim()}
+    const isMerging = ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD"].some((n) => existsSync2(path5.join(own, n)));
+    return `${readFileSync3(path5.join(own, "HEAD"), "utf8").trim()}
 ${index?.mtimeMs}
 ${isMerging}
 ${this.tipOf(this.room.shared?.branch ?? "")}`;
@@ -1204,7 +1359,7 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
   /** Read from its file, as git is slow to start on Windows. Git may also keep it in another place, and then this is empty. */
   tipOf(branch) {
     try {
-      const tip = readFileSync2(path4.join(this.gitFolder.common, "refs", "heads", branch), "utf8").trim();
+      const tip = readFileSync3(path5.join(this.gitFolder.common, "refs", "heads", branch), "utf8").trim();
       return /^[0-9a-f]{40,64}$/.test(tip) ? tip : "";
     } catch {
       return "";
@@ -1323,7 +1478,7 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
   }
   // ---- what both sides agreed on
   get stateFile() {
-    return path4.join(this.own, "state.json");
+    return path5.join(this.own, "state.json");
   }
   load({ top, branch }) {
     if (!this.state) {
@@ -1338,7 +1493,7 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
       this.state = null;
   }
   save() {
-    writeJson(this.stateFile, this.state);
+    writeJson(this.stateFile, this.state, true);
   }
   /** Both have seen `is`. What a side has here is compared with this. */
   agree(file, is, seq, isMine, more = []) {
@@ -1525,16 +1680,16 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
   posting = Promise.resolve();
   // ---- contents
   get objects() {
-    return path4.join(this.own, "objects");
+    return path5.join(this.own, "objects");
   }
   looseFile(oid2) {
-    return path4.join(this.objects, oid2.slice(0, 2), oid2.slice(2));
+    return path5.join(this.objects, oid2.slice(0, 2), oid2.slice(2));
   }
   env(isIndexed = false) {
     return {
       GIT_OBJECT_DIRECTORY: this.objects,
       GIT_ALTERNATE_OBJECT_DIRECTORIES: this.gitFolder.objects,
-      ...isIndexed && { GIT_INDEX_FILE: path4.join(this.own, "index") }
+      ...isIndexed && { GIT_INDEX_FILE: path5.join(this.own, "index") }
     };
   }
   /** Runs git with the room's own index and objects, so that those of the project stay as they are. */
@@ -1547,7 +1702,7 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
     const oid2 = createHash3(this.gitFolder.oidLength === 64 ? "sha256" : "sha1").update(whole).digest("hex");
     const file = this.looseFile(oid2);
     if (!existsSync2(file)) {
-      mkdirSync3(path4.dirname(file), { recursive: true, mode: 448 });
+      mkdirSync3(path5.dirname(file), { recursive: true, mode: 448 });
       const temporary = `${file}.${process.pid}.tmp`;
       writeFileSync3(temporary, deflateSync(whole, { level: 1 }), { mode: 384 });
       renameSync2(temporary, file);
@@ -1559,7 +1714,7 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
   loose(oid2) {
     for (const folder of [this.objects, this.gitFolder.objects]) {
       try {
-        const whole = inflateSync(readFileSync2(path4.join(folder, oid2.slice(0, 2), oid2.slice(2))));
+        const whole = inflateSync(readFileSync3(path5.join(folder, oid2.slice(0, 2), oid2.slice(2))));
         if (whole.subarray(0, 5).toString() === "blob ")
           return whole.subarray(whole.indexOf(0) + 1);
       } catch {
@@ -1590,10 +1745,13 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
   async ready() {
     if (!this.inbox.length)
       return [];
+    const { round } = this;
     const { top } = this.state;
     const unsure = this.inbox.slice(0, 2e3).filter((f) => f.is && !this.known.has(oidOf(f.is)));
     for (const oid2 of (await this.sizesOf(top, unsure.map((f) => oidOf(f.is)))).keys())
       this.known.add(oid2);
+    if (round !== this.round)
+      throw new Again();
     let bytes = [...this.getting.values()].reduce((sum, g) => sum + Math.min(g.size, PACK_PIECE), 0);
     for (const f of unsure) {
       const oid2 = oidOf(f.is);
@@ -1646,11 +1804,11 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
       if (this.state !== s)
         return;
       const old = Date.now() - 7 * 864e5;
-      for (const two of existsSync2(this.objects) ? readdirSync(this.objects) : []) {
-        for (const rest of two.length === 2 ? readdirSync(path4.join(this.objects, two)) : []) {
-          const file = path4.join(this.objects, two, rest);
-          if (!needed.has(two + rest) && statSync(file).mtimeMs < old)
-            rmSync(file, { force: true });
+      for (const two of existsSync2(this.objects) ? readdirSync2(this.objects) : []) {
+        for (const rest of two.length === 2 ? readdirSync2(path5.join(this.objects, two)) : []) {
+          const file = path5.join(this.objects, two, rest);
+          if (!needed.has(two + rest) && statSync2(file).mtimeMs < old)
+            rmSync2(file, { force: true });
         }
       }
     }).catch(() => {
@@ -1658,21 +1816,24 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
   }
   // ---- what is here
   signature(file) {
-    const stat = lstatSync(path4.join(this.state.top, file), { bigint: true, throwIfNoEntry: false });
+    const stat = lstatSync(path5.join(this.state.top, file), { bigint: true, throwIfNoEntry: false });
     return stat ? `${stat.mtimeNs} ${stat.size} ${stat.ino}` : "none";
   }
   /** Reads what changed here since the last look into the room's own index. */
   async look(top) {
-    const index = path4.join(this.own, "index");
+    const index = path5.join(this.own, "index");
     mkdirSync3(this.own, { recursive: true, mode: 448 });
     await this.place(top);
     let isNew = !existsSync2(index) || !this.mine.size;
     if (!existsSync2(index)) {
       try {
-        copyFileSync(path4.join(this.gitFolder.own, "index"), index);
+        const from = path5.join(this.gitFolder.own, "index");
+        const at = Math.floor(statSync2(from).mtimeMs / 1e3);
+        copyFileSync(from, index);
+        utimesSync(index, at, at);
         await this.ownGit(top, ["ls-files", "-s", "-z"]);
       } catch {
-        rmSync(index, { force: true });
+        rmSync2(index, { force: true });
         await this.ownGit(top, ["read-tree", "HEAD"]);
       }
     }
@@ -1683,7 +1844,7 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
     const isGone = /* @__PURE__ */ new Set();
     const changed = [];
     for (const file of found) {
-      const stat = lstatSync(path4.join(top, file), { throwIfNoEntry: false });
+      const stat = lstatSync(path5.join(top, file), { throwIfNoEntry: false });
       if (!stat) {
         isGone.add(file);
         const since = this.goneSince.get(file) ?? now;
@@ -1732,10 +1893,13 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
     }
   }
   /** Files that git changes with a program on the way in and out. */
-  // shortcut: only the .gitattributes at the top is looked at. Look in every folder if a project with LFS set up deeper is seen.
   async filtered(top, files) {
-    const attributes = path4.join(top, ".gitattributes");
-    if (!files.length || !existsSync2(attributes) || !readFileSync2(attributes, "utf8").includes("filter="))
+    const folders = /* @__PURE__ */ new Set(["."]);
+    for (const file of files)
+      for (let at = path5.posix.dirname(file); !folders.has(at); at = path5.posix.dirname(at))
+        folders.add(at);
+    const isSet = (attributes) => existsSync2(attributes) && readFileSync3(attributes, "utf8").includes("filter=");
+    if (!files.length || !(isSet(path5.join((await this.place(top)).common, "info", "attributes")) || [...folders].some((f) => isSet(path5.join(top, f, ".gitattributes")))))
       return [];
     const out = (await gitWith(top, { input: files.join("\0") + "\0" }, "check-attr", "-z", "--stdin", "filter")).toString().split("\0");
     return files.filter((_, i) => !["unspecified", "unset", ""].includes(out[i * 3 + 2] ?? ""));
@@ -1752,15 +1916,15 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
     const { top } = this.state;
     if (process.platform === "win32" && file.split("/").some((p) => NOT_ON_WINDOWS.test(p)))
       return "Windows does not allow that name";
-    for (let folder = path4.posix.dirname(file); folder !== "."; folder = path4.posix.dirname(folder)) {
-      const stat = lstatSync(path4.join(top, folder), { throwIfNoEntry: false });
+    for (let folder = path5.posix.dirname(file); folder !== "."; folder = path5.posix.dirname(folder)) {
+      const stat = lstatSync(path5.join(top, folder), { throwIfNoEntry: false });
       if (stat && !stat.isDirectory())
         return `${folder} is not a folder there`;
     }
     const reason2 = this.skipped.get(file);
     if (reason2)
       return `the one there cannot be synced, because ${reason2}`;
-    if (!this.mine.has(file) && lstatSync(path4.join(top, file), { throwIfNoEntry: false }))
+    if (!this.mine.has(file) && lstatSync(path5.join(top, file), { throwIfNoEntry: false }))
       return "another file is in that place, which git ignores or whose name differs only in capitals";
     return null;
   }
@@ -1884,10 +2048,10 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
     return clashes ? null : `${this.store(text3)}${x ? "x" : ""}`;
   }
   async mergeText(top, mine, base, theirs, labels = ["yours", "before", "theirs"]) {
-    const folder = path4.join(this.own, "merge");
+    const folder = path5.join(this.own, "merge");
     mkdirSync3(folder, { recursive: true, mode: 448 });
     const files = await Promise.all([mine, base, theirs].map(async (oid2, i) => {
-      const file = path4.join(folder, `${i}`);
+      const file = path5.join(folder, `${i}`);
       writeFileSync3(file, await this.read(top, oid2).catch(() => Buffer.alloc(0)), { mode: 384 });
       return file;
     }));
@@ -1907,8 +2071,8 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
     const items = [...all].sort((a, b) => Number(a.to !== NONE) - Number(b.to !== NONE));
     const zero = "0".repeat(this.gitFolder.oidLength);
     await this.ownGit(top, ["update-index", "-z", "--index-info"], { input: items.map(({ file, to }) => `${to ? modeOf(to) : "0"} ${oidOf(to) || zero}	${file}\0`).join("") });
-    const staging = path4.join(this.gitFolder.own, "duomorph-sync");
-    rmSync(staging, { recursive: true, force: true });
+    const staging = path5.join(this.gitFolder.own, "duomorph-sync");
+    rmSync2(staging, { recursive: true, force: true });
     const writes = items.filter((i) => i.to);
     try {
       if (writes.length)
@@ -1918,7 +2082,7 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
       const kept = [];
       const folder = this.newKept();
       for (const { file, to } of items) {
-        const target = path4.join(top, file);
+        const target = path5.join(top, file);
         if (this.signature(file) !== before.get(file)) {
           failed.add(file);
           continue;
@@ -1927,19 +2091,19 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
         const committed = head.get(file) ?? NONE;
         try {
           if (mine && mine !== committed && (to === NONE || to === committed) && s.agreed[file]?.isMine) {
-            const copy = path4.join(folder, file);
-            mkdirSync3(path4.dirname(copy), { recursive: true, mode: 448 });
+            const copy = path5.join(folder, file);
+            mkdirSync3(path5.dirname(copy), { recursive: true, mode: 448 });
             copyFileSync(target, copy);
             kept.push(file);
           }
           if (to) {
-            mkdirSync3(path4.dirname(target), { recursive: true });
-            renameSync2(path4.join(staging, file), target);
+            mkdirSync3(path5.dirname(target), { recursive: true });
+            renameSync2(path5.join(staging, file), target);
             this.mine.set(file, to);
           } else {
-            rmSync(target, { force: true });
+            rmSync2(target, { force: true });
             this.mine.delete(file);
-            this.emptied(path4.dirname(target), top);
+            this.emptied(path5.dirname(target), top);
           }
         } catch {
           failed.add(file);
@@ -1954,13 +2118,13 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
       if (kept.length)
         this.room.note(`${this.room.friend}'s side undid changes in ${few(kept.map(cleanText))} that were not committed, so they are gone here too. A copy from before is in ${folder}`);
     } finally {
-      rmSync(staging, { recursive: true, force: true });
+      rmSync2(staging, { recursive: true, force: true });
     }
     return failed;
   }
   /** Git keeps no empty folders either. */
   emptied(folder, top) {
-    for (let at = folder; at !== top && at.startsWith(top) && path4.relative(at, this.room.cwd) !== ""; at = path4.dirname(at)) {
+    for (let at = folder; at !== top && at.startsWith(top) && path5.relative(at, this.room.cwd) !== ""; at = path5.dirname(at)) {
       try {
         rmdirSync(at);
       } catch {
@@ -2071,17 +2235,17 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
       const before = /* @__PURE__ */ new Map([[file, this.signature(file)]]);
       await this.head(s.top);
       await this.look(s.top);
-      const own = path4.join(s.top, file);
-      const bytes = existsSync2(own) ? readFileSync2(own) : Buffer.alloc(0);
+      const own = path5.join(s.top, file);
+      const bytes = existsSync2(own) ? readFileSync3(own) : Buffer.alloc(0);
       if (use === "edited" && /^(<<<<<<< your version|>>>>>>> .*'s version)\r?$/m.test(bytes.toString()))
         throw new Error(`${file} still has the lines that mark both versions. Take them out first.`);
-      const copy = path4.join(this.newKept(), file);
+      const copy = path5.join(this.newKept(), file);
       const old = use === "theirs" ? bytes : await this.read(s.top, oidOf(f.is));
-      mkdirSync3(path4.dirname(copy), { recursive: true, mode: 448 });
+      mkdirSync3(path5.dirname(copy), { recursive: true, mode: 448 });
       writeFileSync3(copy, old, { mode: 384 });
       if (use === "theirs" && (await this.put([{ file, to: f.is }], before)).size)
         throw new Error(`${file} was changed just now. Try again.`);
-      this.room.note(`Both versions of ${cleanText(file)} are combined. ${use === "theirs" ? "Yours" : `${this.room.friend}'s`} from before is in ${path4.dirname(copy)}`);
+      this.room.note(`Both versions of ${cleanText(file)} are combined. ${use === "theirs" ? "Yours" : `${this.room.friend}'s`} from before is in ${path5.dirname(copy)}`);
       this.agree(file, f.is, f.seq ?? 0, true);
       delete s.stuck[file];
       this.save();
@@ -2153,7 +2317,7 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
           else if (agreed && !this.state.stuck[file] && (agreed.is === now || agreed.past.includes(now)))
             continue;
           else if (mine === old) {
-            if (mine === NONE && lstatSync(path4.join(top, file), { throwIfNoEntry: false }))
+            if (mine === NONE && lstatSync(path5.join(top, file), { throwIfNoEntry: false }))
               inWay.push(file);
             else
               toWrite.push(file);
@@ -2171,8 +2335,8 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
         const gone = new Set(await list(top, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--name-only", "--diff-filter=D", from, to));
         const writes = [...toWrite, ...others];
         for (const file of writes.filter((f) => gone.has(f))) {
-          rmSync(path4.join(top, file), { force: true });
-          this.emptied(path4.dirname(path4.join(top, file)), top);
+          rmSync2(path5.join(top, file), { force: true });
+          this.emptied(path5.dirname(path5.join(top, file)), top);
         }
         const written = writes.filter((f) => !gone.has(f));
         if (written.length)
@@ -2192,7 +2356,7 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
   }
   /** A tree with the files as they are here, on top of the merge git made of the rest. */
   async treeWith(top, commit, files) {
-    const index = path4.join(this.own, "index-merge");
+    const index = path5.join(this.own, "index-merge");
     const env = { GIT_INDEX_FILE: index };
     const zero = "0".repeat(this.gitFolder.oidLength);
     try {
@@ -2204,7 +2368,7 @@ ${this.tipOf(this.room.shared?.branch ?? "")}`;
       }
       return (await gitWith(top, { env }, "write-tree")).toString().trim();
     } finally {
-      rmSync(index, { force: true });
+      rmSync2(index, { force: true });
     }
   }
 };
@@ -2223,7 +2387,7 @@ var MADE_AGAIN = ["node_modules/", ".venv/", "venv/", "__pycache__/", ".DS_Store
 var PRIVATE = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|jks|keystore))$/i;
 var SENSITIVE = /(^|\/)(\.env[^/]*|\.git|\.ssh|\.aws|\.npmrc|\.netrc|\.pypirc|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential|password|token)[^/]*)(\/|$)/i;
 var QUIETLY = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "merge.autoStash=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
-var samePlace = (a, b) => path5.relative(a, b) === "";
+var samePlace = (a, b) => path6.relative(a, b) === "";
 var size = (bytes) => bytes < 1 << 20 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1 << 20)).toFixed(1)} MB`;
 var few2 = (names) => names.length > 4 ? `${names.slice(0, 4).join(", ")} and ${names.length - 4} more` : names.join(", ");
 var refOf = (branch) => `refs/remotes/duomorph/${branch}`;
@@ -2257,14 +2421,14 @@ var Share = class {
     return this.room.file?.shared ?? null;
   }
   get folder() {
-    return path5.join(this.dir, "packs");
+    return path6.join(this.dir, "packs");
   }
   reset() {
     this.sending = this.getting = this.waiting = null;
     this.isMore = this.isWhole = false;
     this.told = "";
     this.held.clear();
-    rmSync2(this.folder, { recursive: true, force: true });
+    rmSync3(this.folder, { recursive: true, force: true });
   }
   view() {
     const s = this.shared;
@@ -2282,8 +2446,8 @@ var Share = class {
   }
   /** Some people keep their whole home folder in git. That is no project, and folders in it are not a part of one. */
   isHome(top) {
-    const from = path5.relative(top, realpathSync2.native(this.home));
-    return !from.startsWith("..") && !path5.isAbsolute(from);
+    const from = path6.relative(top, realpathSync2.native(this.home));
+    return !from.startsWith("..") && !path6.isAbsolute(from);
   }
   /** One thing at a time in the project. */
   inTurn(run3) {
@@ -2299,27 +2463,27 @@ var Share = class {
       throw new Error("Git is not installed on this computer, and sharing needs it. Get it from git-scm.com, install it, then close Claude Code and open it again.");
     });
     const folder = realpathSync2.native(cwd);
-    const above = path5.dirname(folder);
+    const above = path6.dirname(folder);
     if (above === folder || this.isHome(folder))
       throw new Error("This would share your whole home folder. Open the folder of the project first.");
     const home = realpathSync2.native(this.home);
-    if (PERSONAL.test(path5.basename(folder)) && (samePlace(above, home) || PERSONAL.test(path5.basename(above))))
-      throw new Error(`This would share your whole ${path5.basename(folder)} folder. Open the folder of the project first.`);
-    for (let place = folder; place !== path5.dirname(place) && !this.isHome(place); place = path5.dirname(place)) {
-      if (existsSync3(path5.join(place, ".git")))
+    if (PERSONAL.test(path6.basename(folder)) && (samePlace(above, home) || PERSONAL.test(path6.basename(above))))
+      throw new Error(`This would share your whole ${path6.basename(folder)} folder. Open the folder of the project first.`);
+    for (let place = folder; place !== path6.dirname(place) && !this.isHome(place); place = path6.dirname(place)) {
+      if (existsSync3(path6.join(place, ".git")))
         throw new Error(`There is a git project in ${place}, but git cannot open it: ${await git(place, "status").then(() => "try again", (error) => error.message.split("\n")[0])}`);
     }
-    if (!readdirSync2(folder).length)
+    if (!readdirSync3(folder).length)
       throw new Error("This folder is empty, so there is nothing to share yet.");
-    const ignore = path5.join(folder, ".gitignore");
+    const ignore = path6.join(folder, ".gitignore");
     const isIgnoreMade = !existsSync3(ignore);
     try {
       await git(folder, "init", "-q");
       await git(folder, "symbolic-ref", "HEAD", "refs/heads/main");
       if (isIgnoreMade)
         writeFileSync4(ignore, [...MADE_AGAIN, ...PRIVATE_LINES, ""].join("\n"));
-      mkdirSync4(path5.join(folder, ".git", "info"), { recursive: true });
-      appendFileSync(path5.join(folder, ".git", "info", "exclude"), `
+      mkdirSync4(path6.join(folder, ".git", "info"), { recursive: true });
+      appendFileSync2(path6.join(folder, ".git", "info", "exclude"), `
 ${PRIVATE_LINES.join("\n")}
 `);
       const files = await list(folder, "ls-files", "--others", "--exclude-standard", "-z");
@@ -2328,7 +2492,7 @@ ${PRIVATE_LINES.join("\n")}
         throw new Error(`There is another git project inside this folder, in ${inner.slice(0, -1)}. Open that one, or a folder without one in it.`);
       if (files.every((f) => f === ".gitignore"))
         throw new Error("There is nothing here to share, only files that look private or are made again by themselves.");
-      const bytes = files.reduce((sum, f) => sum + (lstatSync2(path5.join(folder, f), { throwIfNoEntry: false })?.size ?? 0), 0);
+      const bytes = files.reduce((sum, f) => sum + (lstatSync2(path6.join(folder, f), { throwIfNoEntry: false })?.size ?? 0), 0);
       if (bytes > MAX_PACK)
         throw new Error(tooBig(bytes));
       await this.nameFor(folder);
@@ -2336,9 +2500,9 @@ ${PRIVATE_LINES.join("\n")}
       await gitSlow(folder, ...QUIETLY, "commit", "-q", "--no-verify", "-m", "Start");
       return files.length;
     } catch (error) {
-      rmSync2(path5.join(folder, ".git"), { recursive: true, force: true });
+      rmSync3(path6.join(folder, ".git"), { recursive: true, force: true });
       if (isIgnoreMade)
-        rmSync2(ignore, { force: true });
+        rmSync3(ignore, { force: true });
       throw error;
     }
   }
@@ -2376,7 +2540,7 @@ ${PRIVATE_LINES.join("\n")}
     if (!isSame)
       this.dropSending();
     this.isMore = true;
-    const name = isSame ? before.name : folderName(path5.basename(top));
+    const name = isSame ? before.name : folderName(path6.basename(top));
     f.shared = { name, top, branch, theirs: isSame ? before.theirs : "", isDue: true };
     f.isShareOff = false;
     this.waiting = null;
@@ -2431,7 +2595,7 @@ ${PRIVATE_LINES.join("\n")}
   }
   dropSending() {
     if (this.sending)
-      rmSync2(this.sending.file, { force: true });
+      rmSync3(this.sending.file, { force: true });
     this.sending = null;
     this.isMore = false;
   }
@@ -2459,19 +2623,19 @@ ${PRIVATE_LINES.join("\n")}
     const isNews = (await lines(s.top, "rev-list", "--max-count=1", head, ...not)).length > 0;
     const id2 = randomUUID4();
     mkdirSync4(this.folder, { recursive: true, mode: 448 });
-    const file = path5.join(this.folder, id2);
+    const file = path6.join(this.folder, id2);
     if (isNews) {
       await gitSlow(s.top, "bundle", "create", "-q", file, ref, ...not);
       head = (await lines(s.top, "bundle", "list-heads", file))[0].split(" ")[0];
     }
-    const bytes = isNews ? statSync2(file).size : 0;
+    const bytes = isNews ? statSync3(file).size : 0;
     if (bytes > MAX_PACK) {
-      rmSync2(file, { force: true });
+      rmSync3(file, { force: true });
       throw new Error(tooBig(bytes));
     }
-    const hash2 = createHash4("sha256").update(isNews ? readFileSync3(file) : "").digest("hex");
+    const hash2 = createHash4("sha256").update(isNews ? readFileSync4(file) : "").digest("hex");
     if (this.shared !== s)
-      return rmSync2(file, { force: true });
+      return rmSync3(file, { force: true });
     const offer = {
       id: id2,
       name: s.name,
@@ -2503,11 +2667,11 @@ ${commits.join("\n")}`);
     s.asked = Math.max(s.asked, at);
     this.room.moved();
     const piece2 = Buffer.alloc(Math.min(PACK_PIECE, s.offer.size - at));
-    const file = openSync(s.file, "r");
+    const file = openSync2(s.file, "r");
     try {
       readSync(file, piece2, 0, piece2.length, at);
     } finally {
-      closeSync(file);
+      closeSync2(file);
     }
     this.room.post("pack.data", { id: id2, at, data: piece2.toString("base64") });
   }
@@ -2574,7 +2738,7 @@ ${commits.join("\n")}`);
   dropGetting() {
     if (!this.getting)
       return;
-    rmSync2(this.getting.file, { force: true });
+    rmSync3(this.getting.file, { force: true });
     this.getting = null;
     this.room.moved();
   }
@@ -2598,7 +2762,7 @@ ${commits.join("\n")}`);
     if (!offer.size || !top && offer.isPart)
       return this.answer(offer.id, "part");
     mkdirSync4(this.folder, { recursive: true, mode: 448 });
-    const file = path5.join(this.folder, `in-${randomUUID4()}`);
+    const file = path6.join(this.folder, `in-${randomUUID4()}`);
     this.getting = { offer, top, file, at: 0, asked: 0, hash: createHash4("sha256") };
     if (!top)
       this.room.note(`${this.room.friend} is sending you the project ${folderName(offer.name)} (${size(offer.size)}).`);
@@ -2617,11 +2781,11 @@ ${commits.join("\n")}`);
     try {
       if (piece2.length !== Math.min(PACK_PIECE, g.offer.size - at))
         throw new Error("It did not arrive intact.");
-      const file = openSync(g.file, "a", 384);
+      const file = openSync2(g.file, "a", 384);
       try {
         writeSync(file, piece2);
       } finally {
-        closeSync(file);
+        closeSync2(file);
       }
       g.hash.update(piece2);
       g.at += piece2.length;
@@ -2644,7 +2808,7 @@ ${commits.join("\n")}`);
   async copyOf(offer) {
     const f = this.room.file;
     const name = folderName(offer.name);
-    for (const place of [f.shared?.top, f.cwd, path5.join(f.cwd, name), path5.join(this.home, "duomorph", name)]) {
+    for (const place of [f.shared?.top, f.cwd, path6.join(f.cwd, name), path6.join(this.home, "duomorph", name)]) {
       const repo = place && existsSync3(place) ? await findRepo(place) : null;
       if (repo && (await projectIds(repo.top)).some((id2) => offer.ids.includes(id2)))
         return repo.top;
@@ -2654,11 +2818,11 @@ ${commits.join("\n")}`);
   /** Where a new copy goes: in the folder the session is in, so that Claude can work there at once. */
   newPlace(name) {
     const f = this.room.file;
-    if (!f.guard && existsSync3(f.cwd) && readdirSync2(f.cwd).length === 0)
+    if (!f.guard && existsSync3(f.cwd) && readdirSync3(f.cwd).length === 0)
       return f.cwd;
-    const base = f.repo && !this.isHome(f.repo.top) || !existsSync3(f.cwd) ? path5.join(this.home, "duomorph") : f.cwd;
+    const base = f.repo && !this.isHome(f.repo.top) || !existsSync3(f.cwd) ? path6.join(this.home, "duomorph") : f.cwd;
     for (let i = 1; ; i++) {
-      const place = path5.join(base, i === 1 ? name : `${name}-${i}`);
+      const place = path6.join(base, i === 1 ? name : `${name}-${i}`);
       if (!existsSync3(place))
         return place;
     }
@@ -2680,7 +2844,7 @@ ${commits.join("\n")}`);
         await this.fetch(top, pack, offer);
         await this.nameFor(top);
       } catch (error) {
-        rmSync2(isFolderMade ? top : path5.join(top, ".git"), { recursive: true, force: true });
+        rmSync3(isFolderMade ? top : path6.join(top, ".git"), { recursive: true, force: true });
         throw error;
       }
       top = (await findRepo(top)).top;
@@ -2785,7 +2949,7 @@ ${commits.join("\n")}`);
     }
     if (now !== branch)
       return this.wait(`New commits from ${friend}'s side wait, because ${name} is not on the branch ${branch} here.`);
-    if (this.room.isBusy || ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"].some((n) => existsSync3(path5.join(gitFolder, n))))
+    if (this.room.isBusy || ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"].some((n) => existsSync3(path6.join(gitFolder, n))))
       return this.wait("");
     if (!isBehind && f.role === "guest") {
       if (s.theirs !== mine)
@@ -2836,9 +3000,9 @@ ${commits.join("\n")}`);
     const news = mine === UNBORN ? [] : await lines(top, "log", "--no-merges", "--format=%s", `${mine}..${theirs}`);
     this.waiting = null;
     if (isFirst) {
-      const from = path5.relative(existsSync3(f.cwd) ? realpathSync2.native(f.cwd) : f.cwd, top);
+      const from = path6.relative(existsSync3(f.cwd) ? realpathSync2.native(f.cwd) : f.cwd, top);
       const isHere = from === "";
-      const isInside = !from.startsWith("..") && !path5.isAbsolute(from);
+      const isInside = !from.startsWith("..") && !path6.isAbsolute(from);
       this.room.note(`The project ${name} is ${isHere ? "in this folder" : `in ${top}`} now.${isHere || isInside ? "" : " To work on it, open that folder in Claude Code and type /room here."} Commits both Claudes agree on go to the other copy by themselves.`);
     } else if (news.length)
       this.room.note(`Your copy has ${news.length === 1 ? `"${cleanText(news[0]).slice(0, 100)}"` : `${news.length} new commits`} from ${friend}'s side now.`);
@@ -2903,8 +3067,8 @@ ${commits.join("\n")}`);
     ]);
     const tracked = new Set(old);
     const isThere = (file) => {
-      for (let p = file; p !== "."; p = path5.posix.dirname(p)) {
-        const found = lstatSync2(path5.join(top, p), { throwIfNoEntry: false });
+      for (let p = file; p !== "."; p = path6.posix.dirname(p)) {
+        const found = lstatSync2(path6.join(top, p), { throwIfNoEntry: false });
         if (found)
           return (p === file || !found.isDirectory()) && !tracked.has(p);
       }
@@ -2922,6 +3086,7 @@ var CLAIM_MS = 30 * 6e4;
 var LOCK_MS = 5 * 6e4;
 var REPLY_MS = 1e4;
 var KEEP = 200;
+var KEEP_RECEIVED = 500;
 var BLIP_MS = 3e4;
 var CLOSED_MS = 2e4;
 var MAX_LIVE_PIECES = 5e3;
@@ -2938,7 +3103,7 @@ var overlaps = (a, b) => {
   return x === "." || y === "." || x === y || x.startsWith(y + "/") || y.startsWith(x + "/");
 };
 var RUNS_ITSELF = /(^|\/)(\.claude|\.mcp\.json|\.vscode|\.idea|\.husky|\.githooks|\.devcontainer|\.envrc|claude(\.local)?\.md|agents\.md)(\/|$)/i;
-var settingsFile = (dir) => path6.join(dir, "settings.json");
+var settingsFile = (dir) => path7.join(dir, "settings.json");
 var relayFor = (dir) => process.env.ROOM_RELAY || readJson(settingsFile(dir))?.relay || RELAY;
 async function needRelay(relay) {
   if (!await isRelay(relay))
@@ -2959,11 +3124,9 @@ var Room = class {
   isJoining = false;
   lostTimer;
   lock = null;
-  // shortcut: the feed and the outbox are in memory, so a restart of the computer loses what nobody saw yet. Save them if that matters.
   feed = [];
   lastNumber = 0;
   lives = /* @__PURE__ */ new Map();
-  /** What the friend's side asked for while it may not start this Claude. */
   held = [];
   /** The turn this side is showing the friend live. */
   showing = null;
@@ -2971,12 +3134,14 @@ var Room = class {
   sent = [];
   /** Kept until the friend's computer says it has them. */
   outbox = /* @__PURE__ */ new Map();
+  /** The same on disk, with the feed and the reviews. */
+  mail;
+  saving;
   received = /* @__PURE__ */ new Set();
   proposals = /* @__PURE__ */ new Map();
   reviews = /* @__PURE__ */ new Map();
   tickets = /* @__PURE__ */ new Map();
   /** Reviews asked for commits that were made already. */
-  // shortcut: a review the friend's computer lost, as when it was turned off, is not asked for again until this program restarts. Ask again when they reconnect if that is seen.
   asked = /* @__PURE__ */ new Map();
   wasOpen = false;
   replies = /* @__PURE__ */ new Map();
@@ -2992,19 +3157,22 @@ var Room = class {
     this.approvalMs = approvalMs;
     this.blipMs = blipMs;
     this.closedMs = closedMs;
-    const identityFile = path6.join(dir, "identity.json");
-    const saved = readJson(identityFile);
+    const identityFile = path7.join(dir, "identity.json");
+    const saved = readOrPutAside(dir, identityFile);
     this.identity = saved ?? createIdentity();
     if (!saved)
       writeJson(identityFile, this.identity);
-    this.file = readJson(this.roomFile);
+    this.file = readOrPutAside(dir, this.roomFile);
     if (this.file && this.file.v !== 2) {
       this.file = null;
-      rmSync3(this.roomFile, { force: true });
+      rmSync4(this.roomFile, { force: true });
     }
-    this.sync = new Sync(() => path6.join(dir, "rooms", this.open.id.slice(0, 16)), this.syncHost());
+    this.mail = new Mail(() => path7.join(dir, "rooms", this.open.id.slice(0, 16), "mail"), dir);
+    if (this.file)
+      this.readMail();
+    this.sync = new Sync(() => path7.join(dir, "rooms", this.open.id.slice(0, 16)), this.syncHost());
     this.share = new Share(dir, this.shareHost(), home);
-    this.pictures = new Pictures(() => path6.join(dir, "rooms", this.open.id.slice(0, 16), "pictures"));
+    this.pictures = new Pictures(() => path7.join(dir, "rooms", this.open.id.slice(0, 16), "pictures"));
     this.clock = setInterval(() => {
       this.noticeClosed();
       this.noticeOpen();
@@ -3074,7 +3242,7 @@ var Room = class {
         if (isNow)
           run3();
         else if (room.held.length < 20) {
-          room.held.push(run3);
+          room.held.push({ run: run3 });
           room.note(`${why} Type /room allow to let it.`);
         }
         return isNow;
@@ -3090,7 +3258,7 @@ var Room = class {
   }
   // ---- life of a room
   get roomFile() {
-    return path6.join(this.dir, "room.json");
+    return path7.join(this.dir, "room.json");
   }
   get me() {
     return this.identity.publicKey;
@@ -3122,6 +3290,40 @@ var Room = class {
     if (this.file)
       writeJson(this.roomFile, this.file);
     this.changed();
+  }
+  /** What was not shown or had not arrived when the program ended. */
+  readMail() {
+    const { out, inbox: inbox2, reviews } = this.mail.open();
+    this.outbox = out;
+    this.reviews = reviews;
+    if (!inbox2)
+      return;
+    this.lastNumber = inbox2.lastNumber;
+    this.feed = inbox2.feed.filter((i) => i.kind !== "review" || reviews.has(i.id));
+    this.held = inbox2.held.map((news) => ({ news }));
+    this.received = new Set(inbox2.received);
+  }
+  saveMail() {
+    clearTimeout(this.saving);
+    this.saving = void 0;
+    if (!this.file)
+      return;
+    this.mail.save({
+      v: 1,
+      lastNumber: this.lastNumber,
+      received: [...this.received].slice(-KEEP_RECEIVED),
+      feed: this.feed.flatMap((item) => {
+        if (item.kind !== "live")
+          return [item];
+        const text3 = this.lives.get(item.turn)?.final;
+        return text3 ? [{ n: item.n, kind: "chat", author: "claude", text: text3, ask: false, hops: 0 }] : [];
+      }),
+      held: this.held.flatMap((h) => "news" in h ? [h.news] : [])
+    });
+  }
+  /** Soon. Whatever the friend's computer hears has arrived is saved at once. */
+  saveMailSoon() {
+    this.saving ??= setTimeout(() => this.saveMail(), 100);
   }
   changed() {
     this.rev++;
@@ -3267,8 +3469,10 @@ var Room = class {
   }
   forget() {
     this.stop();
-    if (this.file)
+    if (this.file) {
       this.sync.stop(true);
+      this.mail.clear();
+    }
     this.file = null;
     this.share.reset();
     this.lock = null;
@@ -3281,11 +3485,13 @@ var Room = class {
     for (const map of [this.lives, this.outbox, this.received, this.proposals, this.reviews, this.tickets, this.asked])
       map.clear();
     this.pictures.reset();
-    rmSync3(this.roomFile, { force: true });
+    rmSync4(this.roomFile, { force: true });
     this.changed();
   }
   stop() {
     clearTimeout(this.lostTimer);
+    if (this.saving)
+      this.saveMail();
     this.sync.stop();
     const place = this.place;
     this.place = null;
@@ -3328,12 +3534,19 @@ var Room = class {
       if (link !== this.link || !this.file)
         return;
       if (message.type === "chat" || message.type === "picture" || message.type === "propose" || message.type === "review") {
-        this.post("ack", { id: message.id });
-        if (this.received.has(message.id))
-          return;
-        this.received.add(message.id);
-        if (this.received.size > 2e3)
-          this.received.delete(this.received.values().next().value);
+        try {
+          if (this.received.has(message.id))
+            return;
+          this.received.add(message.id);
+          if (this.received.size > 2e3)
+            this.received.delete(this.received.values().next().value);
+          this.receive(message);
+          if (message.type !== "picture")
+            this.saveMail();
+        } finally {
+          this.post("ack", { id: message.id });
+        }
+        return;
       }
       this.receive(message);
     },
@@ -3399,7 +3612,9 @@ var Room = class {
     const { message, bytes } = createMessage(this.identity, this.open.id, type, payload);
     if (this.outbox.size >= KEEP)
       throw new Error(`${this.friend} has been away for too long: too many messages are waiting.`);
-    this.outbox.set(message.id, { bytes, isBig: type === "picture", isPosted: false });
+    const letter = { bytes, type, isPosted: false };
+    this.outbox.set(message.id, letter);
+    this.mail.post(message.id, letter);
     this.flow();
     return message.id;
   }
@@ -3407,20 +3622,20 @@ var Room = class {
   flow() {
     if (!this.link)
       return;
-    let big = [...this.outbox.values()].filter((m) => m.isBig && m.isPosted).length;
+    let big = [...this.outbox.values()].filter((m) => m.type === "picture" && m.isPosted).length;
     for (const mail of this.outbox.values()) {
       if (mail.isPosted)
         continue;
-      if (mail.isBig && ++big > WINDOW2)
+      if (mail.type === "picture" && ++big > WINDOW2)
         return;
       mail.isPosted = true;
       this.link.post(mail.bytes);
     }
   }
   keep(name, entry) {
-    const folder = path6.join(this.dir, "rooms", this.open.id.slice(0, 16));
+    const folder = path7.join(this.dir, "rooms", this.open.id.slice(0, 16));
     mkdirSync5(folder, { recursive: true, mode: 448 });
-    appendFileSync2(path6.join(folder, `${name}.jsonl`), JSON.stringify({ at: Date.now(), ...entry }) + "\n", { mode: 384 });
+    appendFileSync3(path7.join(folder, `${name}.jsonl`), JSON.stringify({ at: Date.now(), ...entry }) + "\n", { mode: 384 });
   }
   /** Written with every send that carries words or code: the exact text, never a summary. */
   logSent(kind, text3) {
@@ -3432,6 +3647,7 @@ var Room = class {
     this.feed.push({ ...news, n: ++this.lastNumber });
     if (this.feed.length > KEEP)
       this.feed.shift();
+    this.saveMailSoon();
     this.changed();
   }
   /** `isStart` has the plugin show both people what they can type. For both marks it calls a person who is in another window. */
@@ -3491,8 +3707,10 @@ var Room = class {
     if (text3 && this.post("live", { turn, part, text: text3.slice(0, MAX_TEXT) }))
       this.showing.text += text3;
   }
-  setting(name, value) {
+  /** `running`: the number of the message this side's Claude is at work on. That one goes on. */
+  setting(name, value, running2) {
     this.open[name] = value;
+    this.holdBack(running2);
     this.save();
     if (name === "sharing" && value)
       this.share.resume();
@@ -3504,8 +3722,9 @@ var Room = class {
     this.open.turns = value;
     this.save();
   }
-  safe(value) {
+  safe(value, running2) {
     Object.assign(this.open, value ? SAFE : OPEN);
+    this.holdBack(running2);
     this.save();
     this.sync.poke(0);
   }
@@ -3521,10 +3740,13 @@ var Room = class {
     switch (message.type) {
       case "ack":
         this.outbox.delete(message.payload.id);
+        this.mail.arrived(message.payload.id);
         return this.flow();
       case "project":
         peer.project = message.payload.ids;
         peer.head = message.payload.head;
+        if (peer.version !== message.payload.version)
+          this.compareVersions(peer.name, message.payload.version);
         peer.version = message.payload.version;
         peer.isAway = message.payload.isAway === true;
         return this.save();
@@ -3559,6 +3781,8 @@ var Room = class {
         const mayStart = f.trust && f.sharing;
         this.keep("chat", { who: peer.name, author, text: text3 });
         const files = this.pictures.keep(pictures);
+        if (files.length < pictures.length)
+          this.note(`${pictures.length - files.length === 1 ? "A picture" : `${pictures.length - files.length} pictures`} from ${peer.name} did not arrive. Ask them to send it again.`);
         const live = turn === void 0 ? void 0 : this.lives.get(turn);
         if (live) {
           live.final = text3;
@@ -3572,14 +3796,20 @@ var Room = class {
         return this.want({ kind: "chat", author, text: "", about: text3, ask: true, hops, ...files.length && { pictures: files } }, `${peer.name}${author === "claude" ? "'s Claude" : ""} wants your Claude to answer.`);
       }
       case "propose": {
-        const p = message.payload;
+        const p = { ...message.payload, also: [] };
         const diff = Buffer.from(p.diff, "base64");
         const refuse = (reason2) => void this.deliver("review", { proposalId: message.id, approve: false, reason: reason2, head: p.head, diffHash: p.diffHash });
         if (diff.length > MAX_DIFF_BYTES || sha256(diff).toString("hex") !== p.diffHash)
           return refuse("The change did not arrive intact.");
+        const [first, same] = [...this.reviews].find(([, r]) => r.kind === p.kind && r.head === p.head && r.diffHash === p.diffHash && r.tip === p.tip) ?? [];
+        if (first && same) {
+          same.also = [...same.also, message.id].slice(-20);
+          return this.mail.review(first, same);
+        }
         if (this.reviews.size >= 20)
           return refuse("Too many reviews are waiting.");
         this.reviews.set(message.id, p);
+        this.mail.review(message.id, p);
         return this.want({ kind: "review", id: message.id, change: p.kind, message: p.message, files: p.files.length }, `${peer.name}'s Claude wants a review from your Claude.`);
       }
       case "review": {
@@ -3634,26 +3864,50 @@ var Room = class {
         return this.save();
     }
   }
+  /** What one side has and the other lacks does not work, and nobody would know why. Said once for each version. */
+  compareVersions(name, theirs = "") {
+    if (!/^\d+\.\d+\.\d+$/.test(theirs))
+      return;
+    if (isOlder(VERSION, theirs))
+      this.note(`${name} has a newer DuoMorph (${theirs}) than you (${VERSION}). Update the plugin and restart Claude Code, so that everything works on both sides.`);
+    else if (isOlder(theirs, VERSION))
+      this.note(`${name} has an older DuoMorph (${theirs}) than you (${VERSION}). Ask them to update the plugin and restart Claude Code, so that everything works on both sides.`);
+  }
   /** Something that needs this side's Claude: now, or after the person has allowed it. */
   want(news, why) {
     if (this.file.trust && this.file.sharing)
       return this.push(news);
     if (this.held.length >= 20)
       return;
-    this.held.push(() => this.push(news));
+    this.held.push({ news });
     this.note(`${why} Type /room allow to let it.`);
+  }
+  /** What arrived before the person paused or turned trust off, and has not begun, waits for them as well. */
+  holdBack(running2) {
+    const { trust, sharing } = this.open;
+    if (trust && sharing)
+      return;
+    const isShown = (i) => i.kind === "chat" && !i.about;
+    const late = this.feed.filter((i) => i.n !== running2 && (i.kind === "chat" ? i.ask : i.kind === "review" || i.kind === "merge" || i.kind === "clash"));
+    if (!late.length)
+      return;
+    this.feed = this.feed.flatMap((i) => !late.includes(i) ? [i] : isShown(i) ? [{ ...i, ask: false }] : []);
+    this.held.push(...late.map((i) => ({ news: i.kind === "chat" && isShown(i) ? { ...i, text: "", about: i.text || "(a picture)" } : i })));
+    this.note(`${late.length === 1 ? "Something" : `${late.length} things`} your Claude was asked for and had not begun ${late.length === 1 ? "waits" : "wait"} for you now. Type ${sharing ? "" : "/room resume and then "}/room allow to let it.`);
   }
   allow() {
     this.notPaused();
     const held = this.held;
     this.held = [];
-    for (const run3 of held)
-      run3();
+    for (const h of held)
+      "news" in h ? this.push(h.news) : h.run();
+    this.saveMailSoon();
     return held.length;
   }
   // ---- what the session shows
   shown(n) {
     this.feed = this.feed.filter((item) => item.n !== n);
+    this.saveMail();
     this.changed();
   }
   /** The pieces of a live turn from number `from` on, waiting for up to `ms` when there are none yet. */
@@ -3842,8 +4096,10 @@ ${diffText}`);
       throw new Error("That review is no longer open.");
     this.notPaused();
     const words = reason2.slice(0, 4e3);
-    this.deliver("review", { proposalId: id2, approve, reason: words, head: p.head, diffHash: p.diffHash });
+    for (const proposalId of [id2, ...p.also])
+      this.deliver("review", { proposalId, approve, reason: words, head: p.head, diffHash: p.diffHash });
     this.reviews.delete(id2);
+    this.mail.reviewed(id2);
     if (approve) {
       this.open.reviewed = [...this.open.reviewed ?? [], { head: p.head, diffHash: p.diffHash, ...p.tip && { tip: p.tip } }].slice(-KEEP);
       this.save();
@@ -3852,6 +4108,7 @@ ${diffText}`);
         });
     }
     this.feed = this.feed.filter((i) => i.kind !== "review" || i.id !== id2);
+    this.saveMailSoon();
     this.changed();
     this.logSent("your Claude's review", words);
   }
@@ -3878,7 +4135,7 @@ ${diffText}`);
     const mine = this.file.repo;
     const repo = await findRepo(cwd);
     if (repo?.common !== mine.common) {
-      const reaches = command.toLowerCase().includes(path6.basename(mine.top).toLowerCase());
+      const reaches = command.toLowerCase().includes(path7.basename(mine.top).toLowerCase());
       const elsewhere = readGitCommand(command);
       return reaches && elsewhere.kind === "refuse" ? deny(`That reaches into the room's repository. ${elsewhere.reason}`) : { action: "pass" };
     }
@@ -4097,7 +4354,7 @@ ${diffText}`);
     const mine = this.file.repo;
     const repo = await findRepo(mine.top);
     const p = repo && repoPath(repo.top, cwd, file);
-    const here = p ?? await findRepo(path6.dirname(path6.resolve(cwd, file))).then((r) => r?.common === mine.common ? repoPath(r.top, cwd, file) : null);
+    const here = p ?? await findRepo(path7.dirname(path7.resolve(cwd, file))).then((r) => r?.common === mine.common ? repoPath(r.top, cwd, file) : null);
     const blocked = here ? this.claimedByPeer([here]) : null;
     return { ok: !blocked, reason: blocked ?? "" };
   }
@@ -4176,7 +4433,7 @@ ${diffText}`);
     this.pictures.show(name);
   }
   sentLog() {
-    return { sent: this.sent, folder: path6.join(this.dir, "rooms", this.open.id.slice(0, 16)) };
+    return { sent: this.sent, folder: path7.join(this.dir, "rooms", this.open.id.slice(0, 16)) };
   }
 };
 var slugOf = (name) => /[\p{L}\p{N}]+/u.exec(name.normalize("NFKC"))?.[0].toLowerCase() ?? "friend";
@@ -4188,7 +4445,7 @@ var ticketRemote = (command) => {
 var list2 = (files) => files.length > 5 ? `${files.slice(0, 5).join(", ")} and ${files.length - 5} more` : files.join(", ");
 
 // packages/daemon/dist/api.js
-var apiFile = (dir) => path7.join(dir, "api.json");
+var apiFile = (dir) => path8.join(dir, "api.json");
 var text2 = (args, name) => {
   const value = args[name];
   if (typeof value !== "string" || !value)
@@ -4207,9 +4464,9 @@ var routes = (room, stop) => ({
   move: (a) => room.move(text2(a, "cwd"), text2(a, "session")),
   leave: () => room.leave(),
   relay: (a) => room.setRelay(text2(a, "address")),
-  set: (a) => room.setting(oneOf2(a, "name", ...SWITCHES), a.value === true),
+  set: (a) => room.setting(oneOf2(a, "name", ...SWITCHES), a.value === true, typeof a.running === "number" ? a.running : void 0),
   turns: (a) => room.setTurns(Number(a.value)),
-  safe: (a) => room.safe(a.value === true),
+  safe: (a) => room.safe(a.value === true, typeof a.running === "number" ? a.running : void 0),
   say: (a) => room.say(oneOf2(a, "author", "human", "claude"), String(a.text ?? ""), {
     ask: a.ask === true,
     hops: Number(a.hops) || 0,
@@ -4250,7 +4507,7 @@ async function serveApi(room, dir, onStop) {
   let port = 0;
   let lastUsed = Date.now();
   const stop = () => {
-    rmSync4(apiFile(dir), { force: true });
+    rmSync5(apiFile(dir), { force: true });
     setTimeout(onStop, 50);
   };
   const handlers = routes(room, stop);
@@ -4309,6 +4566,82 @@ async function callApi(info, name, args = {}, timeoutMs = 3e4) {
   return value;
 }
 
+// packages/daemon/dist/lock.js
+import { linkSync, mkdirSync as mkdirSync6, readFileSync as readFileSync5, renameSync as renameSync3, rmSync as rmSync6, statSync as statSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { randomUUID as randomUUID6 } from "node:crypto";
+import { uptime } from "node:os";
+import path9 from "node:path";
+var START_MS = 4e3;
+var pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function isAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0)
+    return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+async function lock(dir, answers) {
+  const file = path9.join(dir, "run.lock");
+  const mine = `${process.pid} ${randomUUID6()}`;
+  const read = () => {
+    try {
+      return readFileSync5(file, "utf8");
+    } catch {
+      return null;
+    }
+  };
+  mkdirSync6(dir, { recursive: true, mode: 448 });
+  const until = Date.now() + START_MS;
+  for (; ; ) {
+    try {
+      writeFileSync5(file, mine, { flag: "wx", mode: 384 });
+      await pause(50);
+      if (read() !== mine)
+        return null;
+      return { isMine: () => read() === mine, release: () => {
+        if (read() === mine)
+          rmSync6(file, { force: true });
+      } };
+    } catch (error) {
+      const { code = "" } = error;
+      const isBusy = process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(code) && Date.now() < until;
+      if (code !== "EEXIST" && !isBusy)
+        throw error;
+    }
+    const theirs = read();
+    if (theirs === null) {
+      await pause(20);
+      continue;
+    }
+    const madeAt = statSync4(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    const isOld = madeAt < Date.now() - uptime() * 1e3 - 2e3 || theirs !== "" && !isAlive(parseInt(theirs));
+    if (!isOld) {
+      if (await answers())
+        return null;
+      if (Date.now() < until) {
+        await pause(100);
+        continue;
+      }
+    }
+    const old = `${file}.${randomUUID6()}`;
+    try {
+      renameSync3(file, old);
+    } catch {
+      continue;
+    }
+    if (readFileSync5(old, "utf8") !== theirs) {
+      try {
+        linkSync(old, file);
+      } catch {
+      }
+    }
+    rmSync6(old, { force: true });
+  }
+}
+
 // packages/daemon/dist/cli.js
 var HOUR = 36e5;
 var OPEN_NOTE = "The room is open: your friend and their Claude can use your Claude for anything it can do here. Type /room safe on in Claude Code to limit that.";
@@ -4332,11 +4665,6 @@ async function running(dir) {
     return null;
   }
 }
-var isOlder = (a, b) => {
-  const [x, y] = [a, b].map((v) => v.split(".").map(Number));
-  const i = x.findIndex((n, at) => n !== y[at]);
-  return i >= 0 && x[i] < y[i];
-};
 var isNodeNew = () => parseInt(process.versions.node) >= 18;
 async function up(dir) {
   if (!isNodeNew())
@@ -4366,21 +4694,33 @@ async function up(dir) {
     if (info)
       return info;
   }
-  throw new Error("The background program did not start. Run doctor.");
+  const why = problems(dir, 1)[0];
+  throw new Error(`The background program did not start.${why ? ` The last problem it noted: ${why}` : ""}`);
 }
 async function run2(dir) {
-  if (await running(dir))
+  const place = await lock(dir, async () => await running(dir) !== null);
+  if (!place)
     return;
+  if (await running(dir))
+    return place.release();
   const room = new Room(dir);
-  const quit = () => {
+  const quit = (code = 0) => {
     room.stop();
-    process.exit(0);
+    place.release();
+    process.exit(code);
   };
+  process.on("uncaughtException", (error) => {
+    logProblem(dir, "the background program ended", error);
+    quit(1);
+  });
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"])
+    process.on(signal, () => quit());
+  process.on("unhandledRejection", (error) => logProblem(dir, "something did not work", error));
   const api = await serveApi(room, dir, quit);
   room.start();
   setInterval(() => {
     const idle = Date.now() - api.lastUsed();
-    if (idle > (existsSync4(path8.join(dir, "room.json")) ? 12 * HOUR : HOUR / 6))
+    if (!place.isMine() || idle > (existsSync4(path10.join(dir, "room.json")) ? 12 * HOUR : HOUR / 6))
       quit();
   }, 6e4);
 }
@@ -4407,6 +4747,9 @@ async function doctor(dir) {
   const info = await running(dir);
   lines2.push([true, info ? `Background program running, version ${info.version}` : "Background program not running (it starts when needed)"]);
   lines2.push([true, `Data folder: ${dir}`]);
+  const last = problems(dir, 5);
+  lines2.push([true, last.length ? `Last problems, from ${logFile(dir)}:
+   ${last.join("\n   ")}` : "No problems were noted"]);
   for (const [ok, line2] of lines2)
     console.log(`${ok ? "ok " : "NO "} ${line2}`);
   if (lines2.some(([ok]) => !ok))
@@ -4421,14 +4764,14 @@ async function status(info) {
 }
 async function main() {
   const [command = "help", ...rest] = process.argv.slice(2);
-  const dir = path8.resolve(dataDir());
+  const dir = path10.resolve(dataDir());
   const cwd = process.cwd();
   switch (command) {
     case "run":
       return run2(dir);
     // Used by the plugin. Starts nothing when there is no room and none is asked for.
     case "up": {
-      const roomFile = path8.join(dir, "room.json");
+      const roomFile = path10.join(dir, "room.json");
       const info = rest[0] === "--if-room" && !existsSync4(roomFile) ? null : await up(dir);
       return console.log(JSON.stringify({ roomFile, version: VERSION, info }));
     }
@@ -4453,7 +4796,7 @@ ${OPEN_NOTE}
 Type /room here in Claude Code to bring the room there.`);
     }
     case "status":
-      return existsSync4(path8.join(dir, "room.json")) ? status(await up(dir)) : console.log("No room is open.");
+      return existsSync4(path10.join(dir, "room.json")) ? status(await up(dir)) : console.log("No room is open.");
     case "relay":
       await callApi(await up(dir), "relay", { address: rest[0] ?? "" });
       return console.log("Rooms you create now use this relay.");
@@ -4476,6 +4819,8 @@ Type /room here in Claude Code to bring the room there.`);
 }
 main().catch((error) => {
   console.error(error.message);
+  if (process.argv[2] === "run")
+    logProblem(path10.resolve(dataDir()), "the background program did not start", error);
   if (process.argv[2] === "run")
     process.exit(1);
   process.exitCode = 1;
