@@ -8,6 +8,7 @@ All packages and the plugin share one version. This project follows [semantic ve
 - What your friend's side asked your Claude for and had not begun now waits for you as well when you type `/room pause`, `/room trust off` or `/room safe on`. Before, it still ran.
 - Two Claude Code windows that open at the same moment no longer start two background programs, which pushed each other off the relay.
 - Live sync no longer misses a file that was saved, with the same size as before, in the same second git last looked at it.
+- Live sync no longer stands still for up to a minute when it is turned off and on, or a branch is changed, just as a file is on its way.
 - Git LFS files stay out of live sync also when a folder's own `.gitattributes` names them.
 - `/room doctor` checks this computer and shows the last problems. The background program now writes them down.
 - When the two of you have different versions, the room says who has to update.

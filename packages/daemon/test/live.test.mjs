@@ -71,6 +71,20 @@ test('a file changed right after git last looked, with as many letters as before
   await same(a, b, 'app.js', 'two\n')
 })
 
+test('when the guest begins again just as contents are asked for, nothing is held up', async t => {
+  const { a, b, host, guest } = await live(t)
+  once(host, 'sizesOf', async () => {
+    guest.setting('sync', false)
+    await until('it rests', () => !host.sync.isLive)
+    guest.setting('sync', true)
+    await until('the guest is back', () => host.sync.opened)
+  })
+  const began = Date.now()
+  put('from Omar\n', b, 'new.js')
+  await same(a, b, 'new.js', 'from Omar\n')
+  assert.ok(Date.now() - began < 15_000, 'without waiting until the guest gives up and begins anew')
+})
+
 test('files that a git filter such as LFS looks after stay out of it, also when only a folder says so', async t => {
   const { a, b } = await live(t)
   await git(a, 'config', 'filter.lfs.clean', 'echo pointer')

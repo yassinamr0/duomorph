@@ -600,9 +600,12 @@ export class Sync {
   /** The next files whose contents are all here. For the others the contents are asked for. */
   private async ready(): Promise<SyncFile[]> {
     if (!this.inbox.length) return []
+    const { round } = this
     const { top } = this.state!
     const unsure = this.inbox.slice(0, 2000).filter(f => f.is && !this.known.has(oidOf(f.is)))
     for (const oid of (await this.sizesOf(top, unsure.map(f => oidOf(f.is)))).keys()) this.known.add(oid)
+    // After a break nobody hears what is asked now, and it would count as asked for a long time.
+    if (round !== this.round) throw new Again()
     let bytes = [...this.getting.values()].reduce((sum, g) => sum + Math.min(g.size, PACK_PIECE), 0)
     for (const f of unsure) {
       const oid = oidOf(f.is)
