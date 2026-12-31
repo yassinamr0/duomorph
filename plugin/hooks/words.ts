@@ -35,6 +35,7 @@ export const HELP = `${table('Room', [
   ['/room here', 'Brings the room to this session'],
   ['/room status', 'Shows who is here, and how the room is set'],
   ['/room leave', 'Leaves the room'],
+  ['/room doctor', 'Checks that this computer is ready, and shows the last problems'],
 ])}
 
 ${table('Talking', [

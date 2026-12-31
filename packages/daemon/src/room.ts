@@ -7,12 +7,13 @@ import {
   type Identity, type Message, type MessageType, type Payloads,
 } from '@yassinamr0/duomorph-protocol'
 import { readGitCommand } from './command.js'
-import { NAME, readJson, RELAY, VERSION, writeJson } from './config.js'
+import { NAME, readJson, readOrPutAside, RELAY, VERSION, writeJson } from './config.js'
 import {
   branchOf, change as changeOf, editedSinceStaged, EMPTY_TREE, findRepo, gatedAliases, hasRemote, headOf, isIgnored, isOnBranch, lastCommit, lines, outgoing, projectIds, repoPath,
   stagedChange, UNBORN, type Change, type Repo,
 } from './git.js'
 import { isRelay, type Link, type LinkEvents, meet } from './link.js'
+import { type Letter, Mail } from './mail.js'
 import { Pictures } from './pictures.js'
 import { SENSITIVE, Share, size, type Shared } from './share.js'
 import { Sync } from './sync.js'
@@ -23,6 +24,8 @@ const CLAIM_MS = 30 * 60_000
 const LOCK_MS = 5 * 60_000
 const REPLY_MS = 10_000
 const KEEP = 200
+/** More than can be on their way at one time. */
+const KEEP_RECEIVED = 500
 /** A connection that drops for less than this is not worth a word. */
 const BLIP_MS = 30_000
 /** A session that has not asked for news for this long was closed. */
@@ -104,6 +107,12 @@ type News =
   /** The same for work that is not committed, in live sync. */
   | { kind: 'clash'; files: string[] }
 export type FeedItem = News & { n: number }
+/** What the friend's side asked for while it may not start this Claude. What `run` does is offered again by itself after a restart. */
+type Held = { news: News } | { run: () => void }
+/** `also`: other questions about the very same change, which get the same answer. */
+export type Review = Payloads['propose'] & { also: string[] }
+/** What the session has not shown yet, as it is on disk. */
+type Inbox = { v: 1; lastNumber: number; feed: FeedItem[]; held: News[]; received: string[] }
 type Live = { pieces: { part: 'doing' | 'text'; text: string }[]; final: string | null }
 /** `head` is set for a commit nobody has reviewed, because the friend is away. */
 type Ticket = { cwd: string; command: string; proposalId?: string; push?: true; begunAt?: number; head?: string; diffHash?: string }
@@ -146,24 +155,24 @@ export class Room {
   private isJoining = false
   private lostTimer: NodeJS.Timeout | undefined
   private lock: { owner: string; expiresAt: number } | null = null
-  // shortcut: the feed and the outbox are in memory, so a restart of the computer loses what nobody saw yet. Save them if that matters.
   private feed: FeedItem[] = []
   private lastNumber = 0
   private lives = new Map<string, Live>()
-  /** What the friend's side asked for while it may not start this Claude. */
-  private held: (() => void)[] = []
+  private held: Held[] = []
   /** The turn this side is showing the friend live. */
   private showing: { turn: string; text: string } | null = null
   private seenAt = 0
   private sent: SentLine[] = []
   /** Kept until the friend's computer says it has them. */
-  private outbox = new Map<string, { bytes: Buffer; isBig: boolean; isPosted: boolean }>()
+  private outbox = new Map<string, Letter>()
+  /** The same on disk, with the feed and the reviews. */
+  private readonly mail: Mail<Inbox>
+  private saving: NodeJS.Timeout | undefined
   private received = new Set<string>()
   private proposals = new Map<string, Proposal>()
-  private reviews = new Map<string, Payloads['propose']>()
+  private reviews = new Map<string, Review>()
   private tickets = new Map<string, Ticket>()
   /** Reviews asked for commits that were made already. */
-  // shortcut: a review the friend's computer lost, as when it was turned off, is not asked for again until this program restarts. Ask again when they reconnect if that is seen.
   private asked = new Map<string, Made>()
   private wasOpen = false
   private replies = new Map<string, (r: { ok: boolean; reason: string }) => void>()
@@ -177,15 +186,17 @@ export class Room {
 
   constructor(private readonly dir: string, private readonly approvalMs = 10 * 60_000, private readonly blipMs = BLIP_MS, private readonly closedMs = CLOSED_MS, home?: string) {
     const identityFile = path.join(dir, 'identity.json')
-    const saved = readJson<Identity>(identityFile)
+    const saved = readOrPutAside<Identity>(dir, identityFile)
     this.identity = saved ?? createIdentity()
     if (!saved) writeJson(identityFile, this.identity)
-    this.file = readJson<RoomFile>(this.roomFile)
+    this.file = readOrPutAside<RoomFile>(dir, this.roomFile)
     // A room from before 0.2 cannot be reached any more.
     if (this.file && this.file.v !== 2) {
       this.file = null
       rmSync(this.roomFile, { force: true })
     }
+    this.mail = new Mail(() => path.join(dir, 'rooms', this.open.id.slice(0, 16), 'mail'), dir)
+    if (this.file) this.readMail()
     this.sync = new Sync(() => path.join(dir, 'rooms', this.open.id.slice(0, 16)), this.syncHost())
     this.share = new Share(dir, this.shareHost(), home)
     this.pictures = new Pictures(() => path.join(dir, 'rooms', this.open.id.slice(0, 16), 'pictures'))
@@ -242,7 +253,7 @@ export class Room {
         const isNow = f.trust && !f.guard && f.sharing
         if (isNow) run()
         else if (room.held.length < 20) {
-          room.held.push(run)
+          room.held.push({ run })
           room.note(`${why} Type /room allow to let it.`)
         }
         return isNow
@@ -279,6 +290,37 @@ export class Room {
   private save() {
     if (this.file) writeJson(this.roomFile, this.file)
     this.changed()
+  }
+  /** What was not shown or had not arrived when the program ended. */
+  private readMail() {
+    const { out, inbox, reviews } = this.mail.open()
+    this.outbox = out
+    this.reviews = reviews
+    if (!inbox) return
+    this.lastNumber = inbox.lastNumber
+    // A review without its change cannot be given.
+    this.feed = inbox.feed.filter(i => i.kind !== 'review' || reviews.has(i.id))
+    this.held = inbox.held.map(news => ({ news }))
+    this.received = new Set(inbox.received)
+  }
+  private saveMail() {
+    clearTimeout(this.saving)
+    this.saving = undefined
+    if (!this.file) return
+    this.mail.save({
+      v: 1, lastNumber: this.lastNumber, received: [...this.received].slice(-KEEP_RECEIVED),
+      feed: this.feed.flatMap((item): FeedItem[] => {
+        if (item.kind !== 'live') return [item]
+        // Work that was shown live is over by then. What it said in the end is a message like any other, and comes from the friend if it is not here yet.
+        const text = this.lives.get(item.turn)?.final
+        return text ? [{ n: item.n, kind: 'chat', author: 'claude', text, ask: false, hops: 0 }] : []
+      }),
+      held: this.held.flatMap(h => 'news' in h ? [h.news] : []),
+    })
+  }
+  /** Soon. Whatever the friend's computer hears has arrived is saved at once. */
+  private saveMailSoon() {
+    this.saving ??= setTimeout(() => this.saveMail(), 100)
   }
   private changed() {
     this.rev++
@@ -403,7 +445,10 @@ export class Room {
   }
   private forget() {
     this.stop()
-    if (this.file) this.sync.stop(true)
+    if (this.file) {
+      this.sync.stop(true)
+      this.mail.clear()
+    }
     this.file = null
     this.share.reset()
     this.lock = null
@@ -420,6 +465,7 @@ export class Room {
   }
   stop(): void {
     clearTimeout(this.lostTimer)
+    if (this.saving) this.saveMail()
     this.sync.stop()
     const place = this.place
     this.place = null
@@ -457,10 +503,18 @@ export class Room {
     message: (link, message) => {
       if (link !== this.link || !this.file) return
       if (message.type === 'chat' || message.type === 'picture' || message.type === 'propose' || message.type === 'review') {
-        this.post('ack', { id: message.id })
-        if (this.received.has(message.id)) return
-        this.received.add(message.id)
-        if (this.received.size > 2000) this.received.delete(this.received.values().next().value!)
+        try {
+          if (this.received.has(message.id)) return
+          this.received.add(message.id)
+          if (this.received.size > 2000) this.received.delete(this.received.values().next().value!)
+          this.receive(message)
+          // The pieces of a picture are kept with the message they belong to.
+          if (message.type !== 'picture') this.saveMail()
+        } finally {
+          // Only now, as the friend's computer throws it away when it hears this.
+          this.post('ack', { id: message.id })
+        }
+        return
       }
       this.receive(message)
     },
@@ -521,17 +575,19 @@ export class Room {
   private deliver<T extends 'chat' | 'picture' | 'propose' | 'review'>(type: T, payload: Payloads[T]): string {
     const { message, bytes } = createMessage(this.identity, this.open.id, type, payload)
     if (this.outbox.size >= KEEP) throw new Error(`${this.friend} has been away for too long: too many messages are waiting.`)
-    this.outbox.set(message.id, { bytes, isBig: type === 'picture', isPosted: false })
+    const letter: Letter = { bytes, type, isPosted: false }
+    this.outbox.set(message.id, letter)
+    this.mail.post(message.id, letter)
     this.flow()
     return message.id
   }
   /** In the order it was said, so what comes after a picture waits for it. */
   private flow() {
     if (!this.link) return
-    let big = [...this.outbox.values()].filter(m => m.isBig && m.isPosted).length
+    let big = [...this.outbox.values()].filter(m => m.type === 'picture' && m.isPosted).length
     for (const mail of this.outbox.values()) {
       if (mail.isPosted) continue
-      if (mail.isBig && ++big > WINDOW) return
+      if (mail.type === 'picture' && ++big > WINDOW) return
       mail.isPosted = true
       this.link.post(mail.bytes)
     }
@@ -552,6 +608,7 @@ export class Room {
   private push(news: News) {
     this.feed.push({ ...news, n: ++this.lastNumber })
     if (this.feed.length > KEEP) this.feed.shift()
+    this.saveMailSoon()
     this.changed()
   }
   /** `isStart` has the plugin show both people what they can type. For both marks it calls a person who is in another window. */
@@ -600,8 +657,10 @@ export class Room {
     if (text && this.post('live', { turn, part, text: text.slice(0, MAX_TEXT) })) this.showing.text += text
   }
 
-  setting(name: typeof SWITCHES[number], value: boolean) {
+  /** `running`: the number of the message this side's Claude is at work on. That one goes on. */
+  setting(name: typeof SWITCHES[number], value: boolean, running?: number) {
     this.open[name] = value
+    this.holdBack(running)
     this.save()
     if (name === 'sharing' && value) this.share.resume()
     this.sync.poke(0)
@@ -611,8 +670,9 @@ export class Room {
     this.open.turns = value
     this.save()
   }
-  safe(value: boolean) {
+  safe(value: boolean, running?: number) {
     Object.assign(this.open, value ? SAFE : OPEN)
+    this.holdBack(running)
     this.save()
     this.sync.poke(0)
   }
@@ -627,6 +687,7 @@ export class Room {
     switch (message.type) {
       case 'ack':
         this.outbox.delete(message.payload.id)
+        this.mail.arrived(message.payload.id)
         return this.flow()
       case 'project':
         peer.project = message.payload.ids
@@ -658,6 +719,7 @@ export class Room {
         const mayStart = f.trust && f.sharing
         this.keep('chat', { who: peer.name, author, text })
         const files = this.pictures.keep(pictures)
+        if (files.length < pictures.length) this.note(`${pictures.length - files.length === 1 ? 'A picture' : `${pictures.length - files.length} pictures`} from ${peer.name} did not arrive. Ask them to send it again.`)
         const live = turn === undefined ? undefined : this.lives.get(turn)
         if (live) {
           live.final = text
@@ -668,13 +730,20 @@ export class Room {
         return this.want({ kind: 'chat', author, text: '', about: text, ask: true, hops, ...(files.length && { pictures: files }) }, `${peer.name}${author === 'claude' ? "'s Claude" : ''} wants your Claude to answer.`)
       }
       case 'propose': {
-        const p = message.payload
+        const p: Review = { ...message.payload, also: [] }
         const diff = Buffer.from(p.diff, 'base64')
         const refuse = (reason: string) => void this.deliver('review', { proposalId: message.id, approve: false, reason, head: p.head, diffHash: p.diffHash })
         // The hash is worked out here, so an approval always covers the bytes that were really reviewed.
         if (diff.length > MAX_DIFF_BYTES || sha256(diff).toString('hex') !== p.diffHash) return refuse('The change did not arrive intact.')
+        // Asked again after a restart on their side. This Claude looks at a change once.
+        const [first, same] = [...this.reviews].find(([, r]) => r.kind === p.kind && r.head === p.head && r.diffHash === p.diffHash && r.tip === p.tip) ?? []
+        if (first && same) {
+          same.also = [...same.also, message.id].slice(-20)
+          return this.mail.review(first, same)
+        }
         if (this.reviews.size >= 20) return refuse('Too many reviews are waiting.')
         this.reviews.set(message.id, p)
+        this.mail.review(message.id, p)
         return this.want({ kind: 'review', id: message.id, change: p.kind, message: p.message, files: p.files.length }, `${peer.name}'s Claude wants a review from your Claude.`)
       }
       case 'review': {
@@ -729,14 +798,27 @@ export class Room {
   private want(news: News, why: string) {
     if (this.file!.trust && this.file!.sharing) return this.push(news)
     if (this.held.length >= 20) return
-    this.held.push(() => this.push(news))
+    this.held.push({ news })
     this.note(`${why} Type /room allow to let it.`)
+  }
+  /** What arrived before the person paused or turned trust off, and has not begun, waits for them as well. */
+  private holdBack(running?: number) {
+    const { trust, sharing } = this.open
+    if (trust && sharing) return
+    const isShown = (i: FeedItem) => i.kind === 'chat' && !i.about
+    const late = this.feed.filter(i => i.n !== running && (i.kind === 'chat' ? i.ask : i.kind === 'review' || i.kind === 'merge' || i.kind === 'clash'))
+    if (!late.length) return
+    // Words of a person are still shown, and only the call in them waits.
+    this.feed = this.feed.flatMap(i => !late.includes(i) ? [i] : isShown(i) ? [{ ...i, ask: false } as FeedItem] : [])
+    this.held.push(...late.map(i => ({ news: i.kind === 'chat' && isShown(i) ? { ...i, text: '', about: i.text || '(a picture)' } : i })))
+    this.note(`${late.length === 1 ? 'Something' : `${late.length} things`} your Claude was asked for and had not begun ${late.length === 1 ? 'waits' : 'wait'} for you now. Type ${sharing ? '' : '/room resume and then '}/room allow to let it.`)
   }
   allow(): number {
     this.notPaused()
     const held = this.held
     this.held = []
-    for (const run of held) run()
+    for (const h of held) 'news' in h ? this.push(h.news) : h.run()
+    this.saveMailSoon()
     return held.length
   }
 
@@ -744,6 +826,7 @@ export class Room {
 
   shown(n: number) {
     this.feed = this.feed.filter(item => item.n !== n)
+    this.saveMailSoon()
     this.changed()
   }
   /** The pieces of a live turn from number `from` on, waiting for up to `ms` when there are none yet. */
@@ -910,8 +993,9 @@ export class Room {
     if (!p) throw new Error('That review is no longer open.')
     this.notPaused()
     const words = reason.slice(0, 4000)
-    this.deliver('review', { proposalId: id, approve, reason: words, head: p.head, diffHash: p.diffHash })
+    for (const proposalId of [id, ...p.also]) this.deliver('review', { proposalId, approve, reason: words, head: p.head, diffHash: p.diffHash })
     this.reviews.delete(id)
+    this.mail.reviewed(id)
     if (approve) {
       this.open.reviewed = [...this.open.reviewed ?? [], { head: p.head, diffHash: p.diffHash, ...(p.tip && { tip: p.tip }) }].slice(-KEEP)
       this.save()
@@ -919,6 +1003,7 @@ export class Room {
     }
     // It may have been given while another tool waited, before its turn in the session came.
     this.feed = this.feed.filter(i => i.kind !== 'review' || i.id !== id)
+    this.saveMailSoon()
     this.changed()
     this.logSent("your Claude's review", words)
   }

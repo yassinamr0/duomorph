@@ -27,9 +27,9 @@ const routes = (room: Room, stop: () => void): Record<string, (a: Args) => unkno
   move: a => room.move(text(a, 'cwd'), text(a, 'session')),
   leave: () => room.leave(),
   relay: a => room.setRelay(text(a, 'address')),
-  set: a => room.setting(oneOf(a, 'name', ...SWITCHES), a.value === true),
+  set: a => room.setting(oneOf(a, 'name', ...SWITCHES), a.value === true, typeof a.running === 'number' ? a.running : undefined),
   turns: a => room.setTurns(Number(a.value)),
-  safe: a => room.safe(a.value === true),
+  safe: a => room.safe(a.value === true, typeof a.running === 'number' ? a.running : undefined),
   say: a => room.say(oneOf(a, 'author', 'human', 'claude'), String(a.text ?? ''), {
     ask: a.ask === true, hops: Number(a.hops) || 0, turn: typeof a.turn === 'string' ? a.turn : undefined,
     pictures: Array.isArray(a.pictures) ? a.pictures.map(String) : [],

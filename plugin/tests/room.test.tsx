@@ -622,6 +622,18 @@ test('the bar shows who is here, and only the buttons that can do something', as
   for (const none of [{ peer: null }, { isClosed: true }, { isHere: false }, null]) expect((await see(none)).buttons).toEqual([])
 })
 
+test('a limit names the message this Claude is at work on, and doctor says what the daemon file prints', async ($, on) => {
+  const w: World = { view: { feed: [said(7, '@omar-claude go', { ask: true })] } }
+  const now = world(on, w)
+  await begin($, now.clock)
+  expect(now.sent.length).toBe(1)
+  await command($, 'trust off')
+  await command($, 'pause')
+  await command($, 'safe on')
+  expect([...now.named('set'), ...now.named('safe')].map(c => c.args.running)).toEqual([7, 7, 7])
+  expect((await command($, 'doctor')).text).toMatch(/room\.json/)
+})
+
 test('the buttons share, pause and resume, and say what went wrong', async ($, on) => {
   const answer = { name: 'shop', branch: 'main', isOnline: true, changed: 0, secrets: ['.env'] }
   const w: World = { view: {}, answers: { share: () => answer } }

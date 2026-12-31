@@ -5,8 +5,9 @@ import { homedir, userInfo } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { apiFile, callApi, serveApi, type ApiInfo } from './api.js'
-import { dataDir, NAME, readJson, VERSION } from './config.js'
+import { dataDir, logFile, logProblem, NAME, problems, readJson, VERSION } from './config.js'
 import { isRelay } from './link.js'
+import { lock } from './lock.js'
 import { relayFor, Room } from './room.js'
 
 const HOUR = 3600_000
@@ -63,23 +64,35 @@ async function up(dir: string): Promise<ApiInfo> {
     const info = await running(dir)
     if (info) return info
   }
-  throw new Error('The background program did not start. Run doctor.')
+  const why = problems(dir, 1)[0]
+  throw new Error(`The background program did not start.${why ? ` The last problem it noted: ${why}` : ''}`)
 }
 
 async function run(dir: string) {
-  // shortcut: two starts in the same instant could both run, use an OS lock if that is ever seen
-  if (await running(dir)) return
+  const place = await lock(dir, async () => await running(dir) !== null)
+  if (!place) return
+  // One from before 0.6 takes no place.
+  if (await running(dir)) return place.release()
   const room = new Room(dir)
-  const quit = () => {
+  const quit = (code = 0) => {
     room.stop()
-    process.exit(0)
+    place.release()
+    process.exit(code)
   }
+  // Nobody sees what this program prints. The plugin starts it again when it is needed, and what was not shown yet is on disk.
+  process.on('uncaughtException', error => {
+    logProblem(dir, 'the background program ended', error)
+    quit(1)
+  })
+  // The computer is turned off.
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => quit())
+  process.on('unhandledRejection', error => logProblem(dir, 'something did not work', error))
   const api = await serveApi(room, dir, quit)
   room.start()
   // With a room open it stays up for a friend; with none it is not needed.
   setInterval(() => {
     const idle = Date.now() - api.lastUsed()
-    if (idle > (existsSync(path.join(dir, 'room.json')) ? 12 * HOUR : HOUR / 6)) quit()
+    if (!place.isMine() || idle > (existsSync(path.join(dir, 'room.json')) ? 12 * HOUR : HOUR / 6)) quit()
   }, 60_000)
 }
 
@@ -106,6 +119,8 @@ async function doctor(dir: string) {
   const info = await running(dir)
   lines.push([true, info ? `Background program running, version ${info.version}` : 'Background program not running (it starts when needed)'])
   lines.push([true, `Data folder: ${dir}`])
+  const last = problems(dir, 5)
+  lines.push([true, last.length ? `Last problems, from ${logFile(dir)}:\n   ${last.join('\n   ')}` : 'No problems were noted'])
   for (const [ok, line] of lines) console.log(`${ok ? 'ok ' : 'NO '} ${line}`)
   if (lines.some(([ok]) => !ok)) process.exitCode = 1
 }
@@ -159,6 +174,7 @@ async function main() {
 
 main().catch(error => {
   console.error((error as Error).message)
+  if (process.argv[2] === 'run') logProblem(path.resolve(dataDir()), 'the background program did not start', error)
   // Leaving at once while a web request is still closing crashes Node on Windows. Only the background program has something open that would keep it alive.
   if (process.argv[2] === 'run') process.exit(1)
   process.exitCode = 1

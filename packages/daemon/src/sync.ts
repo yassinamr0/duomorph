@@ -369,7 +369,7 @@ export class Sync {
     }
     if (this.state && (this.state.top !== top || this.state.branch !== branch)) this.state = null
   }
-  private save() { writeJson(this.stateFile, this.state) }
+  private save() { writeJson(this.stateFile, this.state, true) }
 
   /** Both have seen `is`. What a side has here is compared with this. */
   private agree(file: string, is: FileVersion, seq: number, isMine: boolean, more: FileVersion[] = []) {

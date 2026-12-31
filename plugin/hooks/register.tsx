@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PromptOrigin, Register, RenderSurface } from 'claude-code'
 
 import type { RoomItem, RoomLive, RoomPerson, RoomView } from '../types'
-import { call, hasRoom } from './daemon'
+import { call, doctor, hasRoom } from './daemon'
 import { briefing, doing, drawn, FRAME, HELP, LABEL, mentions, named, noteParts, NUMBER, picturesIn, QUIET, rest, rowText } from './words'
 
 const room = atom({ plugin: 'duomorph', key: 'room' } as const, null, { shape: 'room-3' })
@@ -636,7 +636,7 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
   const place = { cwd: await $.session.cwd(), session: await $.session.id() }
   const set = async (name: string, on: string, off: string) => {
     const value = isOn(words[0])
-    await call($, 'set', { name, value })
+    await call($, 'set', { name, value, running: current?.item.n })
     return value ? on : off
   }
   switch (verb) {
@@ -674,7 +674,7 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
       return 'Your next message goes only to your Claude, and so does its reply.'
     case 'pause':
     case 'resume':
-      await call($, 'set', { name: 'sharing', value: verb === 'resume' })
+      await call($, 'set', { name: 'sharing', value: verb === 'resume', running: current?.item.n })
       return verb === 'resume' ? 'Resumed. What you type goes to your friend again.' : 'Paused. Nothing leaves this computer until /room resume, and you talk to your Claude as usual.'
     case 'always': return set('always', 'Your Claude now answers everything you type.', 'Your Claude now answers only when it is called.')
     case 'live': return set('live', 'Your friend sees what your Claude does while it works.', "Your friend sees only your Claude's finished replies.")
@@ -687,7 +687,7 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
       return `The Claudes now stop after ${words[0]} answers to each other, until one of you says something.`
     case 'safe': {
       const value = isOn(words[0])
-      await call($, 'safe', { value })
+      await call($, 'safe', { value, running: current?.item.n })
       return value ? "All limits are on. When your friend's side calls your Claude, it waits for your /room allow, can use only project files, and asks before each command. Your friend sees only finished replies, and only commits go over." : openNote('your friend')
     }
     case 'allow': {
@@ -701,6 +701,7 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
     case 'relay':
       await call($, 'relay', { address: words[0] ?? '' })
       return 'Rooms you create now use this relay. Your friend needs no setting: the code names it.'
+    case 'doctor': return doctor($)
     case 'end':
     case 'leave':
       try {
